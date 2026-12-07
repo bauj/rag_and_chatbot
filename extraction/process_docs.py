@@ -706,7 +706,7 @@ class DocumentationProcessor:
         del soup
 
         doc_chunks = []
-        skipped_chunks = 0
+        truncated_chunks = 0
         doc_chunk_counter = 0
 
         if use_memitems:
@@ -719,9 +719,10 @@ class DocumentationProcessor:
                 summary_chunks = self.chunk_text(class_summary)
                 for i, chunk_text_content in enumerate(summary_chunks):
                     chunk_text_content = f"{summary_header}\n\n{chunk_text_content}"
+                    # Over the limit only the *embedding* is truncated; the full
+                    # text is still stored and used by BM25 and the LLM — keep it.
                     if not self.validate_chunk_token_length(chunk_text_content):
-                        skipped_chunks += 1
-                        continue
+                        truncated_chunks += 1
                     doc_chunks.append(DocumentChunk(
                         title=content_dict['title'],
                         content=chunk_text_content,
@@ -764,9 +765,10 @@ class DocumentationProcessor:
                 text_chunks = self.chunk_text(text_to_chunk)
 
                 for i, chunk_text_content in enumerate(text_chunks):
+                    # Over the limit only the *embedding* is truncated; the full
+                    # text is still stored and used by BM25 and the LLM — keep it.
                     if not self.validate_chunk_token_length(chunk_text_content):
-                        skipped_chunks += 1
-                        continue
+                        truncated_chunks += 1
 
                     chunk = DocumentChunk(
                         title=content_dict['title'],
@@ -816,9 +818,10 @@ class DocumentationProcessor:
                 text_chunks = self.chunk_text(text_to_chunk)
 
                 for i, chunk_text_content in enumerate(text_chunks):
+                    # Over the limit only the *embedding* is truncated; the full
+                    # text is still stored and used by BM25 and the LLM — keep it.
                     if not self.validate_chunk_token_length(chunk_text_content):
-                        skipped_chunks += 1
-                        continue
+                        truncated_chunks += 1
 
                     chunk = DocumentChunk(
                         title=content_dict['title'],
@@ -848,8 +851,10 @@ class DocumentationProcessor:
                     doc_chunks.append(chunk)
                     doc_chunk_counter += 1
 
-        if skipped_chunks > 0:
-            print(f"    Warning: Skipped {skipped_chunks} chunks (>512 tokens) in {filepath.name}")
+        if truncated_chunks > 0:
+            print(f"    Warning: {truncated_chunks} chunks exceed {self._embedding_model}'s "
+                  f"{self.model_max_seq_length}-token input limit in {filepath.name} "
+                  f"(embedding sees only the beginning)")
 
         return doc_chunks
 
