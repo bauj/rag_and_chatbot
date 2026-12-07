@@ -178,7 +178,7 @@ python chatbot.py --question "How do I create a mesh?" --module MODULE_A --type 
 - Both paths are optional per module; omit either if not applicable
 - `embedding.type: "local"` — runs `sentence-transformers` locally (default)
 - `embedding.type: "api"` — calls an OpenAI-compatible embeddings endpoint; fill in `base_url` and `api_key`
-- `embedding.model` **must be identical** in both `extraction/config.json` and `chatbot/config.json` — mismatch causes wrong retrieval with no error
+- `embedding.model` **must be identical** in both `extraction/config.json` and `chatbot/config.json` — the extractor records the model in the ChromaDB and the chatbot refuses to start on a mismatch (or, for older databases, on a vector-dimension mismatch)
 
 ### Chatbot Config (`chatbot/config.json`)
 

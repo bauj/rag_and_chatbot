@@ -1003,7 +1003,11 @@ class DocumentationProcessor:
                 embedding_function=embedding_function,
                 metadata={
                     "description": f"{self.project_name} Documentation",
-                    "hnsw:space": "cosine"  # Use cosine similarity
+                    "hnsw:space": "cosine",  # Use cosine similarity
+                    # Recorded so the chatbot can refuse a different embedding
+                    # model at query time (see DocumentationChatbot._check_embedding_compat)
+                    "embedding_model": self._embedding_model,
+                    "embedding_type": self._embedding_type,
                 }
             )
 

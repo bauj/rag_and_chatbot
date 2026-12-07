@@ -54,7 +54,7 @@ All configuration is in `config.json`. See `config.example.json` for a full temp
 
 - `type: "local"` — runs `sentence-transformers` locally (default)
 - `type: "api"` — calls an OpenAI-compatible embeddings endpoint; fill in `base_url` and `api_key`
-- **`model` must match exactly** the `embedding.model` in `chatbot/config.json` — mismatch causes wrong retrieval with no error
+- **`model` must match exactly** the `embedding.model` in `chatbot/config.json` — the model is recorded in the ChromaDB and the chatbot refuses to start on a mismatch
 
 ### Chunking
 

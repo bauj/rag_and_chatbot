@@ -1460,3 +1460,56 @@ def test_ask_no_rag_returns_error_on_llm_failure():
     assert result["sources"] == []
     assert result["filters"] == {"mode": "no-rag"}
     assert result["error"] == "endpoint down"
+
+
+# --- Embedding model / dimension compatibility with the stored ChromaDB ---
+
+def _compat_bot(model="all-MiniLM-L6-v2"):
+    from core.rag_chatbot import DocumentationChatbot
+    bot = DocumentationChatbot.__new__(DocumentationChatbot)
+    bot.config = MagicMock()
+    bot.config.embedding.model = model
+    return bot
+
+
+def _fake_store(metadata=None, stored_dim=384):
+    store = MagicMock()
+    store._collection.metadata = metadata
+    embeddings = [[0.0] * stored_dim] if stored_dim else []
+    store._collection.get.return_value = {"embeddings": embeddings}
+    return store
+
+
+def _fake_embeddings(dim):
+    emb = MagicMock()
+    emb.embed_query.return_value = [0.0] * dim
+    return emb
+
+
+def test_embedding_compat_ok_when_model_and_dimension_match():
+    bot = _compat_bot()
+    store = _fake_store({"embedding_model": "all-MiniLM-L6-v2"}, stored_dim=384)
+    bot._check_embedding_compat(store, _fake_embeddings(384))
+
+
+def test_embedding_compat_rejects_different_recorded_model():
+    bot = _compat_bot(model="all-MiniLM-L12-v2")
+    store = _fake_store({"embedding_model": "all-MiniLM-L6-v2"}, stored_dim=384)
+    with pytest.raises(ValueError, match="Embedding model mismatch"):
+        bot._check_embedding_compat(store, _fake_embeddings(384))
+
+
+def test_embedding_compat_rejects_dimension_mismatch_on_legacy_db():
+    """DBs built before the model name was recorded are checked by dimension."""
+    bot = _compat_bot(model="BAAI/bge-base-en-v1.5")
+    store = _fake_store({"hnsw:space": "cosine"}, stored_dim=384)
+    with pytest.raises(ValueError, match="384-d.*768-d"):
+        bot._check_embedding_compat(store, _fake_embeddings(768))
+
+
+def test_embedding_compat_skips_dimension_check_on_empty_collection():
+    bot = _compat_bot()
+    store = _fake_store(None, stored_dim=0)
+    emb = _fake_embeddings(768)
+    bot._check_embedding_compat(store, emb)
+    emb.embed_query.assert_not_called()
