@@ -107,7 +107,44 @@ class DocumentationChatbot:
             embedding_function=embeddings,
             collection_name=self.config.collection_name,
         )
+        self._check_embedding_compat(vectorstore, embeddings)
         return vectorstore
+
+    def _check_embedding_compat(self, vectorstore: Chroma, embeddings) -> None:
+        """Fail fast if the query embedder can't match the stored vectors.
+
+        A different embedding model than the one used at extraction either makes
+        Chroma raise a cryptic dimension error on the first query, or (same
+        dimension) returns wrong results silently. Compare the model name the
+        extractor recorded in the collection metadata, then the vector dimension
+        (which also covers databases built before the name was recorded).
+        """
+        emb_cfg = self.config.embedding
+        hint = ("Set embedding.model in chatbot/config.json to the one used in "
+                "extraction/config.json, or re-run the extraction with this model.")
+        collection = vectorstore._collection
+
+        stored_model = (collection.metadata or {}).get("embedding_model")
+        if stored_model and stored_model != emb_cfg.model:
+            raise ValueError(
+                f"Embedding model mismatch: the ChromaDB was built with "
+                f"'{stored_model}' but the chatbot is configured with "
+                f"'{emb_cfg.model}'.\n{hint}"
+            )
+
+        try:
+            sample = collection.get(limit=1, include=["embeddings"])["embeddings"]
+        except Exception:
+            return  # empty/unreadable collection: nothing to compare against
+        if sample is None or len(sample) == 0:
+            return
+        stored_dim = len(sample[0])
+        query_dim = len(embeddings.embed_query("dimension check"))
+        if stored_dim != query_dim:
+            raise ValueError(
+                f"Embedding dimension mismatch: the ChromaDB stores {stored_dim}-d "
+                f"vectors but '{emb_cfg.model}' produces {query_dim}-d vectors.\n{hint}"
+            )
 
     def _detect_modules(self) -> List[str]:
         """Detect which modules are in the database"""

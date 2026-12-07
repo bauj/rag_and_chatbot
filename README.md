@@ -161,7 +161,7 @@ python chatbot.py --question "How do I create a mesh?" --module MODULE_A --type 
   },
 
   "chunking": {
-    "max_tokens": 384,
+    "max_tokens": 254,
     "overlap_tokens": 50
   },
 
@@ -178,7 +178,7 @@ python chatbot.py --question "How do I create a mesh?" --module MODULE_A --type 
 - Both paths are optional per module; omit either if not applicable
 - `embedding.type: "local"` — runs `sentence-transformers` locally (default)
 - `embedding.type: "api"` — calls an OpenAI-compatible embeddings endpoint; fill in `base_url` and `api_key`
-- `embedding.model` **must be identical** in both `extraction/config.json` and `chatbot/config.json` — mismatch causes wrong retrieval with no error
+- `embedding.model` **must be identical** in both `extraction/config.json` and `chatbot/config.json` — the extractor records the model in the ChromaDB and the chatbot refuses to start on a mismatch (or, for older databases, on a vector-dimension mismatch)
 
 ### Chatbot Config (`chatbot/config.json`)
 
@@ -244,7 +244,8 @@ python chatbot.py --question "How do I create a mesh?" --module MODULE_A --type 
 ### Extraction Pipeline
 
 **Token-Aware Chunking** (`use_token_chunking: true`):
-- Uses the actual tokenizer for the embedding model (384 tokens max)
+- Uses the embedding model's own tokenizer and input limit (`max_seq_length`; 256 tokens for `all-MiniLM-L6-v2`, whose 384 is the vector dimension, not the input length)
+- `chunking.max_tokens` is clamped to that limit minus the 2 special tokens (254 for MiniLM); omit it to use the limit
 - Prevents silent truncation during embedding
 - More accurate but slower — use `false` for large datasets
 

@@ -688,3 +688,99 @@ def test_find_html_files_keeps_pages_whose_names_merely_contain_the_words(tmp_pa
 
     assert names == {"classSearchEngine.html", "sourceControl.html",
                      "classFileManager.html", "group__functions.html"}
+
+
+# --- Embedding model input limit (max_seq_length != embedding dimension) ---
+
+class _FakeTokenizer:
+    """Whitespace tokenizer adding 2 special tokens, like BERT's [CLS]/[SEP]."""
+    def encode(self, text, add_special_tokens=True, truncation=False):
+        ids = list(range(len(text.split())))
+        return [0] + ids + [0] if add_special_tokens else ids
+
+    def decode(self, ids, skip_special_tokens=True):
+        return " ".join("w" for _ in ids)
+
+    def num_special_tokens_to_add(self):
+        return 2
+
+
+def _patch_sentence_transformer(monkeypatch, max_seq_length=256, calls=None):
+    import sentence_transformers
+
+    class FakeST:
+        def __init__(self, name, device=None):
+            if calls is not None:
+                calls.append(name)
+            self.tokenizer = _FakeTokenizer()
+            self.max_seq_length = max_seq_length
+
+    monkeypatch.setattr(sentence_transformers, "SentenceTransformer", FakeST)
+
+
+def _token_config(tmp_path, max_tokens=None, model="all-MiniLM-L6-v2"):
+    chunking = {"overlap_tokens": 50}
+    if max_tokens is not None:
+        chunking["max_tokens"] = max_tokens
+    return {
+        "project_name": "test",
+        "output_dir": str(tmp_path),
+        "use_token_chunking": True,
+        "modules": {},
+        "embedding": {"model": model, "type": "local"},
+        "chunking": chunking,
+    }
+
+
+def test_token_chunk_size_clamped_to_model_input_limit(tmp_path, monkeypatch):
+    """max_tokens=384 (MiniLM's embedding *dimension*) must not exceed its
+    256-token input limit, or every chunk's tail is silently truncated."""
+    _patch_sentence_transformer(monkeypatch, max_seq_length=256)
+    processor = DocumentationProcessor(_token_config(tmp_path, max_tokens=384))
+    assert processor.use_token_chunking
+    assert processor.model_max_seq_length == 256
+    assert processor.max_tokens == 254  # 256 minus [CLS]/[SEP]
+    for chunk in processor.chunk_text(" ".join(["word"] * 1000)):
+        assert processor.validate_chunk_token_length(chunk)
+
+
+def test_token_chunk_size_defaults_to_model_input_limit(tmp_path, monkeypatch):
+    _patch_sentence_transformer(monkeypatch, max_seq_length=512)
+    processor = DocumentationProcessor(_token_config(tmp_path))
+    assert processor.max_tokens == 510
+
+
+def test_token_chunk_size_below_limit_is_kept(tmp_path, monkeypatch):
+    _patch_sentence_transformer(monkeypatch, max_seq_length=256)
+    processor = DocumentationProcessor(_token_config(tmp_path, max_tokens=200))
+    assert processor.max_tokens == 200
+
+
+def test_validate_chunk_uses_model_limit_not_512(tmp_path, monkeypatch):
+    _patch_sentence_transformer(monkeypatch, max_seq_length=256)
+    processor = DocumentationProcessor(_token_config(tmp_path))
+    assert processor.validate_chunk_token_length(" ".join(["w"] * 254))
+    assert not processor.validate_chunk_token_length(" ".join(["w"] * 300))
+
+
+def test_from_config_file_loads_tokenizer_of_configured_model(tmp_path, monkeypatch):
+    """The tokenizer must come from embedding.model, not the default model."""
+    calls = []
+    _patch_sentence_transformer(monkeypatch, calls=calls)
+    config_path = tmp_path / "config.json"
+    config_path.write_text(json.dumps(_token_config(tmp_path, model="my-org/my-embedder")))
+    processor = DocumentationProcessor.from_config_file(str(config_path))
+    assert calls == ["my-org/my-embedder"]
+    assert processor._embedding_model == "my-org/my-embedder"
+
+
+def test_tokenizer_load_failure_falls_back_to_char_chunking(tmp_path, monkeypatch):
+    import sentence_transformers
+
+    def boom(*a, **k):
+        raise OSError("model not found")
+
+    monkeypatch.setattr(sentence_transformers, "SentenceTransformer", boom)
+    processor = DocumentationProcessor(_token_config(tmp_path))
+    assert not processor.use_token_chunking
+    assert processor.tokenizer is None

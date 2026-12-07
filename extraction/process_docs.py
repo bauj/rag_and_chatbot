@@ -53,44 +53,9 @@ class DocumentationProcessor:
         """Create processor from JSON config file"""
         with open(config_path) as f:
             config = json.load(f)
-        project_name = config.get("project_name", "docs")
-        output_dir = config.get("output_dir", "")
-        use_token_chunking = config.get("use_token_chunking", False)
-        processor = cls(project_name=project_name, output_dir=output_dir,
-                        use_token_chunking=use_token_chunking)
-
-        # Read embedding config
-        if "embedding" in config:
-            emb = config["embedding"]
-            processor._embedding_model = emb.get("model", processor._embedding_model)
-            processor._embedding_type = emb.get("type", "local")
-            processor._embedding_base_url = emb.get("base_url", None)
-            processor._embedding_api_key = emb.get("api_key", None)
-
-        # Chunking overrides
-        if "chunking" in config:
-            chunking = config["chunking"]
-            if "max_tokens" in chunking:
-                processor.max_tokens = chunking["max_tokens"]
-            if "overlap_tokens" in chunking:
-                processor.overlap_tokens = chunking["overlap_tokens"]
-            if "char_chunk_size" in chunking:
-                processor.char_chunk_size = chunking["char_chunk_size"]
-            if "char_overlap" in chunking:
-                processor.char_overlap = chunking["char_overlap"]
-
-        # Quality overrides
-        if "quality" in config:
-            quality = config["quality"]
-            if "min_score" in quality:
-                processor.quality_min_score = quality["min_score"]
-                processor.quality_threshold = quality["min_score"]
-            if "min_word_count" in quality:
-                processor.quality_min_words = quality["min_word_count"]
-                processor.min_word_count = quality["min_word_count"]
-            if "substantial_word_count" in quality:
-                processor.quality_substantial_words = quality["substantial_word_count"]
-                processor.substantial_word_count = quality["substantial_word_count"]
+        # Pass the whole config so __init__ applies embedding/chunking/quality
+        # overrides BEFORE loading the tokenizer (it must match embedding.model).
+        processor = cls(config)
 
         # Load modules
         for module_name, module_config in config.get("modules", {}).items():
@@ -138,7 +103,7 @@ class DocumentationProcessor:
         self.MODULE_INFO = {}
 
         # Configurable parameters (can be overridden from config file)
-        self.max_tokens = 384
+        self.max_tokens = None  # None = derive from the embedding model's max_seq_length
         self.overlap_tokens = 50
         self.char_chunk_size = 1000
         self.char_overlap = 200
@@ -185,16 +150,57 @@ class DocumentationProcessor:
         # Initialize tokenizer for token-aware chunking
         self.use_token_chunking = use_token_chunking and TOKENIZER_AVAILABLE
         self.tokenizer = None
+        # Input length (in tokens, special tokens included) beyond which the
+        # embedding model silently truncates. Not the embedding *dimension*:
+        # all-MiniLM-L6-v2 outputs 384-d vectors but reads only 256 tokens.
+        self.model_max_seq_length: Optional[int] = None
         if self.use_token_chunking:
-            try:
-                self.tokenizer = AutoTokenizer.from_pretrained(
-                    self._embedding_model,
-                    model_max_length=512  # Explicitly set to suppress warning
-                )
-                print("Token-aware chunking enabled (all-MiniLM-L6-v2, 512 token limit)")
-            except Exception as e:
-                print(f"Failed to load tokenizer: {e}")
-                self.use_token_chunking = False
+            self._init_tokenizer()
+
+    def _init_tokenizer(self) -> None:
+        """Load the embedding model's tokenizer and its real input-length limit,
+        then clamp max_tokens so chunks are never truncated at embedding time."""
+        name = self._embedding_model
+        try:
+            if self._embedding_type == "local":
+                # Load through sentence-transformers, exactly as the embedding
+                # function does: it resolves short names ('all-MiniLM-L6-v2' ->
+                # 'sentence-transformers/all-MiniLM-L6-v2', which AutoTokenizer
+                # cannot) and exposes the max_seq_length it truncates at, which
+                # can be lower than the tokenizer's own model_max_length.
+                from sentence_transformers import SentenceTransformer
+                st_model = SentenceTransformer(name, device="cpu")
+                self.tokenizer = st_model.tokenizer
+                self.model_max_seq_length = st_model.max_seq_length
+                del st_model
+            else:
+                self.tokenizer = AutoTokenizer.from_pretrained(name)
+                self.model_max_seq_length = self.tokenizer.model_max_length
+        except Exception as e:
+            print(f"Failed to load tokenizer for {name}: {e}")
+            print("  Falling back to character-based chunking")
+            self.use_token_chunking = False
+            self.tokenizer = None
+            self.model_max_seq_length = None
+            return
+
+        # Tokenizers without a configured limit report a huge sentinel value.
+        if not self.model_max_seq_length or self.model_max_seq_length > 100_000:
+            self.model_max_seq_length = 512
+
+        # Chunk budget excludes the special tokens ([CLS]/[SEP]) added at encode time.
+        budget = self.model_max_seq_length - self.tokenizer.num_special_tokens_to_add()
+        if self.max_tokens is None:
+            self.max_tokens = budget
+        elif self.max_tokens > budget:
+            print(f"  WARNING: chunking.max_tokens={self.max_tokens} exceeds what {name} "
+                  f"can embed ({self.model_max_seq_length} tokens incl. special tokens); "
+                  f"using {budget}")
+            self.max_tokens = budget
+        if self.overlap_tokens >= self.max_tokens:
+            self.overlap_tokens = self.max_tokens // 4
+        print(f"Token-aware chunking enabled ({name}, max_seq_length="
+              f"{self.model_max_seq_length}, chunk size {self.max_tokens} tokens)")
 
     @property
     def collection_name(self) -> str:
@@ -408,11 +414,13 @@ class DocumentationProcessor:
             else:
                 return 'page'
 
-    def chunk_text_by_tokens(self, text: str, max_tokens: int = 384, overlap_tokens: int = 50) -> List[str]:
-        """Split text into chunks based on token count"""
+    def chunk_text_by_tokens(self, text: str, max_tokens: Optional[int] = None, overlap_tokens: Optional[int] = None) -> List[str]:
+        """Split text into chunks based on token count (defaults: self.max_tokens / self.overlap_tokens)"""
         if not self.tokenizer:
             # Fallback to character-based
             return self.chunk_text_by_chars(text)
+        max_tokens = max_tokens or self.max_tokens
+        overlap_tokens = self.overlap_tokens if overlap_tokens is None else overlap_tokens
 
         # Tokenize
         tokens = self.tokenizer.encode(text, add_special_tokens=False)
@@ -446,7 +454,10 @@ class DocumentationProcessor:
                     chunk_text = trimmed_text
 
             chunks.append(chunk_text.strip())
-            start = end - overlap_tokens
+            if end >= len(tokens):
+                break  # last chunk: stepping back by the overlap would loop forever
+            # Always advance, even if a boundary trim left end within the overlap.
+            start = max(end - overlap_tokens, start + 1)
 
         return chunks
 
@@ -539,19 +550,16 @@ class DocumentationProcessor:
 
     def validate_chunk_token_length(self, content: str) -> bool:
         """
-        Validate that chunk content doesn't exceed model's token limit
-        Returns True if valid, False and logs warning if too long
+        Check that chunk content fits the embedding model's input limit
+        (max_seq_length, special tokens included). Returns False if the
+        embedder would truncate it.
         """
-        if self.tokenizer is None:
+        if self.tokenizer is None or not self.model_max_seq_length:
             return True  # Can't validate without tokenizer
 
         try:
             tokens = self.tokenizer.encode(content, add_special_tokens=True, truncation=False)
-            token_count = len(tokens)
-
-            if token_count > 512:  # all-MiniLM-L6-v2 limit
-                return False
-            return True
+            return len(tokens) <= self.model_max_seq_length
         except Exception:
             return True  # If encoding fails, assume it's OK
 
@@ -698,7 +706,7 @@ class DocumentationProcessor:
         del soup
 
         doc_chunks = []
-        skipped_chunks = 0
+        truncated_chunks = 0
         doc_chunk_counter = 0
 
         if use_memitems:
@@ -711,9 +719,10 @@ class DocumentationProcessor:
                 summary_chunks = self.chunk_text(class_summary)
                 for i, chunk_text_content in enumerate(summary_chunks):
                     chunk_text_content = f"{summary_header}\n\n{chunk_text_content}"
+                    # Over the limit only the *embedding* is truncated; the full
+                    # text is still stored and used by BM25 and the LLM — keep it.
                     if not self.validate_chunk_token_length(chunk_text_content):
-                        skipped_chunks += 1
-                        continue
+                        truncated_chunks += 1
                     doc_chunks.append(DocumentChunk(
                         title=content_dict['title'],
                         content=chunk_text_content,
@@ -756,9 +765,10 @@ class DocumentationProcessor:
                 text_chunks = self.chunk_text(text_to_chunk)
 
                 for i, chunk_text_content in enumerate(text_chunks):
+                    # Over the limit only the *embedding* is truncated; the full
+                    # text is still stored and used by BM25 and the LLM — keep it.
                     if not self.validate_chunk_token_length(chunk_text_content):
-                        skipped_chunks += 1
-                        continue
+                        truncated_chunks += 1
 
                     chunk = DocumentChunk(
                         title=content_dict['title'],
@@ -808,9 +818,10 @@ class DocumentationProcessor:
                 text_chunks = self.chunk_text(text_to_chunk)
 
                 for i, chunk_text_content in enumerate(text_chunks):
+                    # Over the limit only the *embedding* is truncated; the full
+                    # text is still stored and used by BM25 and the LLM — keep it.
                     if not self.validate_chunk_token_length(chunk_text_content):
-                        skipped_chunks += 1
-                        continue
+                        truncated_chunks += 1
 
                     chunk = DocumentChunk(
                         title=content_dict['title'],
@@ -840,8 +851,10 @@ class DocumentationProcessor:
                     doc_chunks.append(chunk)
                     doc_chunk_counter += 1
 
-        if skipped_chunks > 0:
-            print(f"    Warning: Skipped {skipped_chunks} chunks (>512 tokens) in {filepath.name}")
+        if truncated_chunks > 0:
+            print(f"    Warning: {truncated_chunks} chunks exceed {self._embedding_model}'s "
+                  f"{self.model_max_seq_length}-token input limit in {filepath.name} "
+                  f"(embedding sees only the beginning)")
 
         return doc_chunks
 
@@ -990,7 +1003,11 @@ class DocumentationProcessor:
                 embedding_function=embedding_function,
                 metadata={
                     "description": f"{self.project_name} Documentation",
-                    "hnsw:space": "cosine"  # Use cosine similarity
+                    "hnsw:space": "cosine",  # Use cosine similarity
+                    # Recorded so the chatbot can refuse a different embedding
+                    # model at query time (see DocumentationChatbot._check_embedding_compat)
+                    "embedding_model": self._embedding_model,
+                    "embedding_type": self._embedding_type,
                 }
             )
 

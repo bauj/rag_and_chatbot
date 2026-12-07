@@ -51,7 +51,7 @@ cp config.example.json config.json
 
 Config is loaded in this priority order: CLI arguments > `config.json` > defaults.
 
-**`embedding.model` must be identical to `extraction/config.json`** — mismatch causes wrong retrieval with no error.
+**`embedding.model` must be identical to `extraction/config.json`** — the chatbot checks the model recorded in the ChromaDB (and the vector dimension) at startup and refuses to start on a mismatch.
 
 ### Agentic config block
 

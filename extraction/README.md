@@ -54,13 +54,13 @@ All configuration is in `config.json`. See `config.example.json` for a full temp
 
 - `type: "local"` — runs `sentence-transformers` locally (default)
 - `type: "api"` — calls an OpenAI-compatible embeddings endpoint; fill in `base_url` and `api_key`
-- **`model` must match exactly** the `embedding.model` in `chatbot/config.json` — mismatch causes wrong retrieval with no error
+- **`model` must match exactly** the `embedding.model` in `chatbot/config.json` — the model is recorded in the ChromaDB and the chatbot refuses to start on a mismatch
 
 ### Chunking
 
 ```json
 "chunking": {
-  "max_tokens": 384,
+  "max_tokens": 254,
   "overlap_tokens": 50,
   "char_chunk_size": 1000,
   "char_overlap": 200
@@ -71,7 +71,7 @@ Two chunking modes:
 
 **Character-based** (`use_token_chunking: false`, default): fast, works well for large datasets.
 
-**Token-aware** (`use_token_chunking: true`): uses the actual tokenizer for the embedding model, prevents silent truncation, more precise — but significantly slower. Recommended only for small datasets or when precision matters.
+**Token-aware** (`use_token_chunking: true`): uses the embedding model's own tokenizer and input limit (`max_seq_length`, e.g. 256 tokens for `all-MiniLM-L6-v2`); `max_tokens` is clamped to that limit minus 2 special tokens (omit it to use the limit), which prevents silent truncation, more precise — but significantly slower. Recommended only for small datasets or when precision matters.
 
 ### Quality filtering
 
