@@ -50,6 +50,15 @@ def _sum_usage_metadata(usage_metadata: Dict[str, dict]) -> Optional[Dict[str, i
     }
 
 
+def _canonical_model_name(name: str) -> str:
+    """Name used to compare embedding models: sentence-transformers resolves a
+    bare 'all-MiniLM-L6-v2' to 'sentence-transformers/all-MiniLM-L6-v2', so
+    both spellings designate the same model."""
+    name = name.strip()
+    prefix = "sentence-transformers/"
+    return name[len(prefix):] if name.startswith(prefix) else name
+
+
 class DocumentationChatbot:
     """
     Core RAG chatbot for documentation
@@ -125,7 +134,7 @@ class DocumentationChatbot:
         collection = vectorstore._collection
 
         stored_model = (collection.metadata or {}).get("embedding_model")
-        if stored_model and stored_model != emb_cfg.model:
+        if stored_model and _canonical_model_name(stored_model) != _canonical_model_name(emb_cfg.model):
             raise ValueError(
                 f"Embedding model mismatch: the ChromaDB was built with "
                 f"'{stored_model}' but the chatbot is configured with "
@@ -139,7 +148,16 @@ class DocumentationChatbot:
         if sample is None or len(sample) == 0:
             return
         stored_dim = len(sample[0])
-        query_dim = len(embeddings.embed_query("dimension check"))
+        try:
+            query_dim = len(embeddings.embed_query("dimension check"))
+        except Exception as e:
+            where = f" at {emb_cfg.base_url}" if emb_cfg.type == "api" else ""
+            print(
+                f"Warning: could not embed a test query with '{emb_cfg.model}'{where} "
+                f"({type(e).__name__}: {e}). The embedding dimension check was skipped; "
+                f"questions will fail until the embedding endpoint is reachable."
+            )
+            return
         if stored_dim != query_dim:
             raise ValueError(
                 f"Embedding dimension mismatch: the ChromaDB stores {stored_dim}-d "

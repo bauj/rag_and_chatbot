@@ -1499,6 +1499,24 @@ def test_embedding_compat_rejects_different_recorded_model():
         bot._check_embedding_compat(store, _fake_embeddings(384))
 
 
+@pytest.mark.parametrize("stored, configured", [
+    ("sentence-transformers/all-MiniLM-L6-v2", "all-MiniLM-L6-v2"),
+    ("all-MiniLM-L6-v2", "sentence-transformers/all-MiniLM-L6-v2"),
+])
+def test_embedding_compat_accepts_sentence_transformers_prefix(stored, configured):
+    """Bare and 'sentence-transformers/'-prefixed names are the same model."""
+    bot = _compat_bot(model=configured)
+    store = _fake_store({"embedding_model": stored}, stored_dim=384)
+    bot._check_embedding_compat(store, _fake_embeddings(384))
+
+
+def test_embedding_compat_prefix_does_not_hide_a_different_model():
+    bot = _compat_bot(model="sentence-transformers/all-MiniLM-L12-v2")
+    store = _fake_store({"embedding_model": "all-MiniLM-L6-v2"}, stored_dim=384)
+    with pytest.raises(ValueError, match="Embedding model mismatch"):
+        bot._check_embedding_compat(store, _fake_embeddings(384))
+
+
 def test_embedding_compat_rejects_dimension_mismatch_on_legacy_db():
     """DBs built before the model name was recorded are checked by dimension."""
     bot = _compat_bot(model="BAAI/bge-base-en-v1.5")
@@ -1513,3 +1531,18 @@ def test_embedding_compat_skips_dimension_check_on_empty_collection():
     emb = _fake_embeddings(768)
     bot._check_embedding_compat(store, emb)
     emb.embed_query.assert_not_called()
+
+
+def test_embedding_compat_warns_and_starts_when_endpoint_is_down(capsys):
+    """An unreachable API embedder must not stop the chatbot from starting."""
+    bot = _compat_bot(model="text-embedding-3-small")
+    bot.config.embedding.type = "api"
+    bot.config.embedding.base_url = "http://embed.local/v1"
+    store = _fake_store({"embedding_model": "text-embedding-3-small"}, stored_dim=1536)
+    emb = MagicMock()
+    emb.embed_query.side_effect = ConnectionError("Connection refused")
+    bot._check_embedding_compat(store, emb)
+    out = capsys.readouterr().out
+    assert "could not embed a test query with 'text-embedding-3-small' at http://embed.local/v1" in out
+    assert "ConnectionError: Connection refused" in out
+    assert "until the embedding endpoint is reachable" in out
