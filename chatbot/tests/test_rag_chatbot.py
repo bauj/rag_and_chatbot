@@ -1531,3 +1531,18 @@ def test_embedding_compat_skips_dimension_check_on_empty_collection():
     emb = _fake_embeddings(768)
     bot._check_embedding_compat(store, emb)
     emb.embed_query.assert_not_called()
+
+
+def test_embedding_compat_warns_and_starts_when_endpoint_is_down(capsys):
+    """An unreachable API embedder must not stop the chatbot from starting."""
+    bot = _compat_bot(model="text-embedding-3-small")
+    bot.config.embedding.type = "api"
+    bot.config.embedding.base_url = "http://embed.local/v1"
+    store = _fake_store({"embedding_model": "text-embedding-3-small"}, stored_dim=1536)
+    emb = MagicMock()
+    emb.embed_query.side_effect = ConnectionError("Connection refused")
+    bot._check_embedding_compat(store, emb)
+    out = capsys.readouterr().out
+    assert "could not embed a test query with 'text-embedding-3-small' at http://embed.local/v1" in out
+    assert "ConnectionError: Connection refused" in out
+    assert "until the embedding endpoint is reachable" in out

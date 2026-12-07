@@ -148,7 +148,16 @@ class DocumentationChatbot:
         if sample is None or len(sample) == 0:
             return
         stored_dim = len(sample[0])
-        query_dim = len(embeddings.embed_query("dimension check"))
+        try:
+            query_dim = len(embeddings.embed_query("dimension check"))
+        except Exception as e:
+            where = f" at {emb_cfg.base_url}" if emb_cfg.type == "api" else ""
+            print(
+                f"Warning: could not embed a test query with '{emb_cfg.model}'{where} "
+                f"({type(e).__name__}: {e}). The embedding dimension check was skipped; "
+                f"questions will fail until the embedding endpoint is reachable."
+            )
+            return
         if stored_dim != query_dim:
             raise ValueError(
                 f"Embedding dimension mismatch: the ChromaDB stores {stored_dim}-d "
