@@ -161,7 +161,7 @@ python chatbot.py --question "How do I create a mesh?" --module MODULE_A --type 
   },
 
   "chunking": {
-    "max_tokens": 384,
+    "max_tokens": 254,
     "overlap_tokens": 50
   },
 
@@ -244,7 +244,8 @@ python chatbot.py --question "How do I create a mesh?" --module MODULE_A --type 
 ### Extraction Pipeline
 
 **Token-Aware Chunking** (`use_token_chunking: true`):
-- Uses the actual tokenizer for the embedding model (384 tokens max)
+- Uses the embedding model's own tokenizer and input limit (`max_seq_length`; 256 tokens for `all-MiniLM-L6-v2`, whose 384 is the vector dimension, not the input length)
+- `chunking.max_tokens` is clamped to that limit minus the 2 special tokens (254 for MiniLM); omit it to use the limit
 - Prevents silent truncation during embedding
 - More accurate but slower — use `false` for large datasets
 
