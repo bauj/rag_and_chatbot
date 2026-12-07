@@ -50,6 +50,15 @@ def _sum_usage_metadata(usage_metadata: Dict[str, dict]) -> Optional[Dict[str, i
     }
 
 
+def _canonical_model_name(name: str) -> str:
+    """Name used to compare embedding models: sentence-transformers resolves a
+    bare 'all-MiniLM-L6-v2' to 'sentence-transformers/all-MiniLM-L6-v2', so
+    both spellings designate the same model."""
+    name = name.strip()
+    prefix = "sentence-transformers/"
+    return name[len(prefix):] if name.startswith(prefix) else name
+
+
 class DocumentationChatbot:
     """
     Core RAG chatbot for documentation
@@ -125,7 +134,7 @@ class DocumentationChatbot:
         collection = vectorstore._collection
 
         stored_model = (collection.metadata or {}).get("embedding_model")
-        if stored_model and stored_model != emb_cfg.model:
+        if stored_model and _canonical_model_name(stored_model) != _canonical_model_name(emb_cfg.model):
             raise ValueError(
                 f"Embedding model mismatch: the ChromaDB was built with "
                 f"'{stored_model}' but the chatbot is configured with "

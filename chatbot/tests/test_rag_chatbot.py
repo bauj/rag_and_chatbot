@@ -1499,6 +1499,24 @@ def test_embedding_compat_rejects_different_recorded_model():
         bot._check_embedding_compat(store, _fake_embeddings(384))
 
 
+@pytest.mark.parametrize("stored, configured", [
+    ("sentence-transformers/all-MiniLM-L6-v2", "all-MiniLM-L6-v2"),
+    ("all-MiniLM-L6-v2", "sentence-transformers/all-MiniLM-L6-v2"),
+])
+def test_embedding_compat_accepts_sentence_transformers_prefix(stored, configured):
+    """Bare and 'sentence-transformers/'-prefixed names are the same model."""
+    bot = _compat_bot(model=configured)
+    store = _fake_store({"embedding_model": stored}, stored_dim=384)
+    bot._check_embedding_compat(store, _fake_embeddings(384))
+
+
+def test_embedding_compat_prefix_does_not_hide_a_different_model():
+    bot = _compat_bot(model="sentence-transformers/all-MiniLM-L12-v2")
+    store = _fake_store({"embedding_model": "all-MiniLM-L6-v2"}, stored_dim=384)
+    with pytest.raises(ValueError, match="Embedding model mismatch"):
+        bot._check_embedding_compat(store, _fake_embeddings(384))
+
+
 def test_embedding_compat_rejects_dimension_mismatch_on_legacy_db():
     """DBs built before the model name was recorded are checked by dimension."""
     bot = _compat_bot(model="BAAI/bge-base-en-v1.5")
