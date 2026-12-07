@@ -53,44 +53,9 @@ class DocumentationProcessor:
         """Create processor from JSON config file"""
         with open(config_path) as f:
             config = json.load(f)
-        project_name = config.get("project_name", "docs")
-        output_dir = config.get("output_dir", "")
-        use_token_chunking = config.get("use_token_chunking", False)
-        processor = cls(project_name=project_name, output_dir=output_dir,
-                        use_token_chunking=use_token_chunking)
-
-        # Read embedding config
-        if "embedding" in config:
-            emb = config["embedding"]
-            processor._embedding_model = emb.get("model", processor._embedding_model)
-            processor._embedding_type = emb.get("type", "local")
-            processor._embedding_base_url = emb.get("base_url", None)
-            processor._embedding_api_key = emb.get("api_key", None)
-
-        # Chunking overrides
-        if "chunking" in config:
-            chunking = config["chunking"]
-            if "max_tokens" in chunking:
-                processor.max_tokens = chunking["max_tokens"]
-            if "overlap_tokens" in chunking:
-                processor.overlap_tokens = chunking["overlap_tokens"]
-            if "char_chunk_size" in chunking:
-                processor.char_chunk_size = chunking["char_chunk_size"]
-            if "char_overlap" in chunking:
-                processor.char_overlap = chunking["char_overlap"]
-
-        # Quality overrides
-        if "quality" in config:
-            quality = config["quality"]
-            if "min_score" in quality:
-                processor.quality_min_score = quality["min_score"]
-                processor.quality_threshold = quality["min_score"]
-            if "min_word_count" in quality:
-                processor.quality_min_words = quality["min_word_count"]
-                processor.min_word_count = quality["min_word_count"]
-            if "substantial_word_count" in quality:
-                processor.quality_substantial_words = quality["substantial_word_count"]
-                processor.substantial_word_count = quality["substantial_word_count"]
+        # Pass the whole config so __init__ applies embedding/chunking/quality
+        # overrides BEFORE loading the tokenizer (it must match embedding.model).
+        processor = cls(config)
 
         # Load modules
         for module_name, module_config in config.get("modules", {}).items():
