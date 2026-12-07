@@ -446,7 +446,10 @@ class DocumentationProcessor:
                     chunk_text = trimmed_text
 
             chunks.append(chunk_text.strip())
-            start = end - overlap_tokens
+            if end >= len(tokens):
+                break  # last chunk: stepping back by the overlap would loop forever
+            # Always advance, even if a boundary trim left end within the overlap.
+            start = max(end - overlap_tokens, start + 1)
 
         return chunks
 
