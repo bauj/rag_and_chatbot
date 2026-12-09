@@ -286,8 +286,10 @@ class DocumentationProcessor:
         and must survive; only _modules/ (viewcode) is dropped.
         """
         return [
-            path for path in doc_path.rglob("*.html")
-            if not self._is_generated_page(path)
+            path for path in doc_path.rglob("*")
+            if path.is_file()
+            and path.suffix.lower() in (".html", ".htm")
+            and not self._is_generated_page(path)
         ]
 
     # Exact filenames emitted by Doxygen and Sphinx as navigation.

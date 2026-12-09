@@ -690,6 +690,22 @@ def test_find_html_files_keeps_pages_whose_names_merely_contain_the_words(tmp_pa
                      "classFileManager.html", "group__functions.html"}
 
 
+def test_find_html_files_includes_htm_and_ignores_non_html(tmp_path):
+    """MadCap Flare and older help bundles use .htm rather than .html."""
+    docs = tmp_path / "docs"
+    _write(docs, "topic.html")
+    _write(docs, "sub/article.htm")
+    _write(docs, "sub/UPPER.HTM")
+    _write(docs, "script.js")
+    _write(docs, "image.png")
+    (docs / "not_a_file.htm").mkdir()
+
+    processor = DocumentationProcessor(_walk_config(tmp_path))
+    found = {str(p.relative_to(docs)) for p in processor.find_html_files(docs)}
+
+    assert found == {"topic.html", "sub/article.htm", "sub/UPPER.HTM"}
+
+
 # --- Embedding model input limit (max_seq_length != embedding dimension) ---
 
 class _FakeTokenizer:
