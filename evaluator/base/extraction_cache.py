@@ -125,7 +125,7 @@ def _build(overrides: Dict[str, Any], cache_dir: Path, timeout_seconds: Optional
 
 def _write_chatbot_config(overrides: Dict[str, Any], cache_dir: Path, out_path: Path) -> None:
     """Derive a chatbot config for this variant: same as the project's base
-    chatbot/config.json, but pointed at this variant's chromadb/page_index and
+    chatbot/config.json, but pointed at this variant's chromadb and
     with embedding.model/type patched to match what was just built (mismatched
     embeddings between extraction and chatbot silently return wrong results —
     see chatbot/config.json's own comment on this)."""
@@ -145,10 +145,6 @@ def _write_chatbot_config(overrides: Dict[str, Any], cache_dir: Path, out_path: 
         embedding_cfg = dict(chatbot_cfg.get("embedding") or {})
         embedding_cfg.update(embedding_overrides)
         chatbot_cfg["embedding"] = embedding_cfg
-
-    if chatbot_cfg.get("agentic"):
-        chatbot_cfg["agentic"] = dict(chatbot_cfg["agentic"])
-        chatbot_cfg["agentic"]["page_index_path"] = str((cache_dir / "page_index.json").resolve())
 
     out_path.write_text(json.dumps(chatbot_cfg, indent=2, ensure_ascii=False), encoding="utf-8")
 

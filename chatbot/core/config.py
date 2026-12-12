@@ -53,7 +53,6 @@ class RerankerConfig:
 
 @dataclass
 class AgenticConfig:
-    page_index_path: str           # required — path to page_index.json (relative or absolute)
     max_chars_per_page: int = 8000
     max_steps: int = 20            # agent step budget (mapped to LangGraph recursion_limit)
     debug: bool = False            # Debug mode
@@ -135,10 +134,6 @@ class ChatbotConfig:
     def collection_name(self) -> str:
         return f"{self.project_name}_documentation"
 
-    @property
-    def bm25_jsonl_path(self) -> str:
-        return str(Path(self.chromadb_path).parent / f"{self.project_name}_docs.jsonl")
-
     @classmethod
     def load(cls, config_file: Optional[str] = None) -> "ChatbotConfig":
         """Load config: explicit file > config.json in cwd > defaults."""
@@ -192,6 +187,16 @@ class ChatbotConfig:
         if "reranker" in data:
             kwargs["reranker"] = _make(RerankerConfig, data["reranker"], "reranker") if data["reranker"] else None
         if "agentic" in data:
-            kwargs["agentic"] = _make(AgenticConfig, data["agentic"], "agentic") if data["agentic"] else None
+            if data["agentic"] is not None:
+                agentic_data = dict(data["agentic"])
+                if "page_index_path" in agentic_data:
+                    print(
+                        "Warning: agentic.page_index_path is deprecated and ignored — "
+                        "page catalog is now read from ChromaDB."
+                    )
+                    agentic_data.pop("page_index_path")
+                kwargs["agentic"] = _make(AgenticConfig, agentic_data, "agentic")
+            else:
+                kwargs["agentic"] = None
 
         return cls(**kwargs)

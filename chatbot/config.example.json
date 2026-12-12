@@ -27,7 +27,7 @@
   "_comment_reranker": "Set to null to disable. Enable with: {\"model\": \"BAAI/bge-reranker-v2-m3\", \"type\": \"cross_encoder\"}. Requires sentence-transformers. type: \"late_interaction\" (e.g. {\"model\": \"answerdotai/answerai-colbert-small-v1\", \"type\": \"late_interaction\"}) uses ColBERT-style MaxSim scoring via sentence_transformers.MultiVectorEncoder instead of a cross-encoder — requires sentence-transformers >= 6.0. Only one method runs at a time.",
 
   "agentic": null,
-  "_comment_agentic": "Set to null to disable. Enable with: {\"page_index_path\": \"../extraction/my_project_docs_extracted/page_index.json\", \"max_chars_per_page\": 8000, \"max_steps\": 20, \"section_top_n\": 5, \"section_char_budget\": 15000}. Requires re-running extraction to generate page_index.json, plus the deepagents package. A deepagents agent decides for itself how many search/read cycles to run, bounded by max_steps (mapped to LangGraph's recursion_limit). search_sections_tool returns up to section_top_n reconstructed sections per call, sharing section_char_budget characters; read_page_tool (whole-page, capped at max_chars_per_page) stays as an escape hatch.",
+  "_comment_agentic": "Set to null to disable. Enable with {} (defaults) or {\"max_chars_per_page\": 8000, \"max_steps\": 20, \"section_top_n\": 5, \"section_char_budget\": 15000}. Requires the deepagents package. Page catalog and read_page_tool are served directly from ChromaDB (no page_index.json or raw HTML needed).",
 
   "k_standard": 40,
   "k_deep_dive": 60,
@@ -43,7 +43,7 @@
   "max_tokens": 2000,
 
   "bm25_enabled": true,
-  "_comment_bm25_enabled": "BM25 keyword search fused with vector search via Reciprocal Rank Fusion. Requires <project_name>_docs.jsonl next to chromadb_path (produced by extraction); if that file is missing the chatbot warns at startup and falls back to pure vector search. Set false to A/B against pure vector search.",
+  "_comment_bm25_enabled": "BM25 keyword search fused with vector search via Reciprocal Rank Fusion. Loaded directly from ChromaDB at startup. Set false to A/B against pure vector search.",
 
   "title_boost_enabled": true,
   "_comment_title_boost_enabled": "Third RRF list: BM25 over chunk TITLES only, collapsed to one hit per page. A question naming a class or identifier is an entity lookup — that token is one of ~150 in a chunk body but the whole of a page's title, so this channel is far more precise for 'what does X do' questions than body BM25 or dense search. Requires bm25_enabled. Set false if your pages have uniform or repeated titles, where it degrades to injecting arbitrary pages into the rerank pool.",

@@ -30,6 +30,7 @@ from langchain_core.callbacks import UsageMetadataCallbackHandler
 
 from .config import ChatbotConfig
 from .bm25_index import BM25Index, reciprocal_rank_fusion
+from .corpus_loader import load_corpus_rows, join_chunks_text
 
 
 def _sum_usage_metadata(usage_metadata: Dict[str, dict]) -> Optional[Dict[str, int]]:
@@ -287,22 +288,27 @@ class DocumentationChatbot:
                 f"  # or: python download_models.py --reranker {model}"
             ) from e
 
+    @property
+    def corpus_rows(self) -> List[dict]:
+        """All chunks loaded once from ChromaDB (paginated, sorted by Chroma id)."""
+        cached = getattr(self, '_corpus_rows_cache', None)
+        if cached is None:
+            cached = load_corpus_rows(getattr(self, 'vectorstore', None))
+            self._corpus_rows_cache = cached
+        return cached
+
     def _load_bm25_index(self) -> Optional[BM25Index]:
-        """Load the BM25 keyword index if bm25_enabled and its JSONL corpus exists."""
+        """Load the BM25 keyword index from ChromaDB if bm25_enabled."""
         if not self.config.bm25_enabled:
             return None
 
-        jsonl_path = Path(self.config.bm25_jsonl_path)
-        if not jsonl_path.is_absolute():
-            jsonl_path = Path(__file__).parent.parent / jsonl_path
-        jsonl_path = jsonl_path.resolve()
-
-        if not jsonl_path.exists():
-            print(f"Warning: bm25_enabled is True but {jsonl_path} was not found — hybrid retrieval disabled")
+        rows = self.corpus_rows
+        if not rows:
+            print("Warning: bm25_enabled is True but ChromaDB collection is empty — hybrid retrieval disabled")
             return None
 
-        print(f"DEBUG : load BM25 index ({jsonl_path}) ...")
-        return BM25Index(str(jsonl_path))
+        print(f"DEBUG : load BM25 index ({len(rows)} chunks from ChromaDB) ...")
+        return BM25Index.from_rows(rows)
 
     def _generate_hyde_passage(self, question: str,
                                 usage_callback: Optional[UsageMetadataCallbackHandler] = None) -> str:
@@ -461,31 +467,16 @@ Passage:"""
 
     def _corpus_rows(self) -> List[dict]:
         """
-        Every chunk of the corpus, as written by the extraction pipeline.
+        Every chunk of the corpus, loaded from ChromaDB.
 
-        Borrowed from the BM25 index when one is loaded, since that is the same JSONL
-        parsed already. Expansion is not a retrieval concern, though — a bm25_enabled
-        =False run still has to expand its survivors — so the file is read directly
-        when there is no index to borrow from. A missing file yields no rows, which
-        degrades expansion to "leave the chunk as retrieved" rather than raising.
+        Borrowed from the BM25 index when one is loaded (already in memory);
+        otherwise loaded once from ChromaDB via self.corpus_rows.
         """
         index = getattr(self, 'bm25_index', None)
         if index is not None:
             return getattr(index, 'rows', [])
 
-        path = Path(self.config.bm25_jsonl_path)
-        if not path.is_absolute():
-            path = (Path(__file__).parent.parent / path).resolve()
-        if not path.exists():
-            return []
-
-        rows = []
-        with open(path, encoding='utf-8') as f:
-            for line in f:
-                line = line.strip()
-                if line:
-                    rows.append(json.loads(line))
-        return rows
+        return self.corpus_rows
 
     def _section_rows(self) -> dict:
         """
@@ -542,23 +533,7 @@ Passage:"""
         if not fragments:
             return ''
 
-        text = fragments[0].get('content', '')
-        for row in fragments[1:]:
-            piece = row.get('content', '')
-            # Every summary fragment repeats the page title as its first line.
-            header = f"{row.get('title', '')}\n\n"
-            if row.get('title') and piece.startswith(header):
-                piece = piece[len(header):]
-
-            window = min(len(text), len(piece), self._MAX_FRAGMENT_OVERLAP)
-            overlap = 0
-            for size in range(window, 0, -1):
-                if text.endswith(piece[:size]):
-                    overlap = size
-                    break
-            text += piece[overlap:]
-
-        return text.strip()
+        return join_chunks_text(fragments, max_overlap=self._MAX_FRAGMENT_OVERLAP)
 
     def _page_section_ids(self) -> dict:
         """page key (the section_id prefix) -> [section_id, ...] in corpus order.

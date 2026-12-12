@@ -262,11 +262,9 @@ class WebUI:
                                     "search using Reciprocal Rank Fusion. BM25 matches exact tokens, so it "
                                     "rescues precise symbol names (addFeature vs addNode) that embeddings "
                                     "blur together; the vector side still handles paraphrase. Costs no extra "
-                                    "LLM call. Requires bm25_enabled: true in config.json and the extraction "
-                                    "JSONL next to chromadb_path."
+                                    "LLM call. Requires bm25_enabled: true in config.json."
                                     if has_bm25 else
-                                    "Requires bm25_enabled: true in config.json and "
-                                    f"{Path(cfg.bm25_jsonl_path).name} next to chromadb_path "
+                                    "Requires bm25_enabled: true in config.json and a non-empty ChromaDB "
                                     "(not available for this project)."
                                 ),
                             )
@@ -333,15 +331,6 @@ class WebUI:
 
                     # ── Agentic params ────────────────────────────────────────────
                     with gr.Column(visible=False) as agentic_col:
-                        gr.Markdown("### Page index")
-                        gr.Textbox(
-                            value=agentic_cfg.page_index_path if agentic_cfg else "",
-                            label="page_index.json",
-                            interactive=False,
-                            info="Configured in config.json → agentic.page_index_path",
-                        )
-
-                        gr.Markdown("---")
                         gr.Markdown("### Agentic params")
                         gr.Markdown(
                             "A deepagents agent decides for itself how many search/read "

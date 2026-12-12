@@ -13,44 +13,56 @@ from core.agentic_chatbot import AgenticChatbot
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _make_config(tmp_path, index_entries=None):
-    if index_entries is None:
-        index_entries = [
-            {
-                "filepath": str(tmp_path / "classModelAPI__Feature.html"),
-                "filename": "classModelAPI__Feature.html",
-                "title": "ModelAPI_Feature Class Reference",
-                "module": "SHAPER",
-                "doc_category": "dev",
+def _default_corpus_rows():
+    return [
+        {
+            "title": "ModelAPI_Feature Class Reference",
+            "content": "page text for ModelAPI_Feature",
+            "url": "https://docs.example.org/dev/classModelAPI__Feature.html",
+            "module": "SHAPER",
+            "doc_category": "dev",
+            "chunk_id": 0,
+            "metadata": {
+                "parent_doc_id": "https://docs.example.org/dev/classModelAPI__Feature.html",
+                "chunk_position": "1/1",
+                "section_id": "classModelAPI__Feature.html#root",
             },
-            {
-                "filepath": str(tmp_path / "classModelAPI__Object.html"),
-                "filename": "classModelAPI__Object.html",
-                "title": "ModelAPI_Object Class Reference",
-                "module": "SHAPER",
-                "doc_category": "dev",
+        },
+        {
+            "title": "ModelAPI_Object Class Reference",
+            "content": "page text for ModelAPI_Object",
+            "url": "https://docs.example.org/dev/classModelAPI__Object.html",
+            "module": "SHAPER",
+            "doc_category": "dev",
+            "chunk_id": 1,
+            "metadata": {
+                "parent_doc_id": "https://docs.example.org/dev/classModelAPI__Object.html",
+                "chunk_position": "1/1",
+                "section_id": "classModelAPI__Object.html#root",
             },
-        ]
-    index_path = tmp_path / "page_index.json"
-    index_path.write_text(json.dumps(index_entries))
+        },
+    ]
 
+
+def _make_config(tmp_path):
     return ChatbotConfig(
         project_name="SHAPER",
         chromadb_path=str(tmp_path / "chromadb"),
         agentic=AgenticConfig(
-            page_index_path=str(index_path),
             max_chars_per_page=8000,
             max_steps=6,
         ),
     )
 
 
-def _make_bot(tmp_path, index_entries=None, bm25_index=None, reranker_score_fn=None,
+def _make_bot(tmp_path, corpus_rows=None, bm25_index=None, reranker_score_fn=None,
               section_select_fn=None):
-    config = _make_config(tmp_path, index_entries)
+    config = _make_config(tmp_path)
+    rows = _default_corpus_rows() if corpus_rows is None else corpus_rows
     return AgenticChatbot(config, vectorstore=MagicMock(), bm25_index=bm25_index,
                           reranker_score_fn=reranker_score_fn,
-                          section_select_fn=section_select_fn)
+                          section_select_fn=section_select_fn,
+                          corpus_rows=rows)
 
 
 class _FakeMsg:
@@ -114,14 +126,13 @@ def test_no_agentic_config_raises_at_construction(tmp_path):
         AgenticChatbot(config, vectorstore=MagicMock())
 
 
-def test_missing_page_index_raises_at_construction(tmp_path):
-    config = ChatbotConfig(
-        project_name="test",
-        chromadb_path=str(tmp_path),
-        agentic=AgenticConfig(page_index_path=str(tmp_path / "missing.json")),
-    )
-    with pytest.raises(FileNotFoundError):
-        AgenticChatbot(config, vectorstore=MagicMock())
+def test_agentic_builds_catalog_from_corpus_rows_without_page_index_file(tmp_path):
+    bot = _make_bot(tmp_path)
+    assert len(bot._page_index) == 2
+    assert {e["filename"] for e in bot._page_index} == {
+        "classModelAPI__Feature.html",
+        "classModelAPI__Object.html",
+    }
 
 
 def test_missing_deepagents_raises_importerror(tmp_path, monkeypatch):
@@ -180,7 +191,9 @@ def test_search_sections_tool_formats_section_text_inline(tmp_path, monkeypatch)
 
     def fake_search_pages(*args, **kwargs):
         return [{
-            "filepath": "/docs/pointFeature.html", "filename": "pointFeature.html",
+            "url": "https://docs.example.org/ConstructionPlugin/pointFeature.html",
+            "filename": "pointFeature.html",
+            "qualified_name": "ConstructionPlugin/pointFeature.html",
             "title": "Construction Point", "module": "SHAPER", "doc_category": "user",
             "section_id": "pointFeature.html#__intro", "section_text": "Five methods exist.",
         }]
@@ -198,7 +211,9 @@ def test_search_sections_tool_formats_section_text_inline(tmp_path, monkeypatch)
 def test_search_sections_tool_populates_retrieved_sections_deduped(tmp_path, monkeypatch):
     bot = _make_bot(tmp_path)
     section = {
-        "filepath": "/docs/pointFeature.html", "filename": "pointFeature.html",
+        "url": "https://docs.example.org/ConstructionPlugin/pointFeature.html",
+        "filename": "pointFeature.html",
+        "qualified_name": "ConstructionPlugin/pointFeature.html",
         "title": "Construction Point", "module": "SHAPER", "doc_category": "user",
         "section_id": "pointFeature.html#__intro", "section_text": "body",
     }
@@ -214,19 +229,68 @@ def test_search_sections_tool_populates_retrieved_sections_deduped(tmp_path, mon
     assert retrieved_sections[0]["section_id"] == "pointFeature.html#__intro"
 
 
-def test_read_page_tool_looks_up_by_filename_and_records_entry(tmp_path, monkeypatch):
-    bot = _make_bot(tmp_path)
-    monkeypatch.setattr("core.agentic_chatbot.parse_page",
-                        lambda filepath, doc_category, max_chars: "page text")
+def test_read_page_tool_reconstructs_page_from_chunks_and_caps_chars(tmp_path):
+    rows = [
+        {
+            "title": "MultiChunk",
+            "content": "MultiChunk\n\nAlpha beta gamma.",
+            "url": "dir/multi.html",
+            "module": "MOD",
+            "doc_category": "user",
+            "chunk_id": 0,
+            "metadata": {"chunk_position": "1/2", "parent_doc_id": "dir/multi.html"},
+        },
+        {
+            "title": "MultiChunk",
+            "content": "MultiChunk\n\nbeta gamma. Delta epsilon.",
+            "url": "dir/multi.html",
+            "module": "MOD",
+            "doc_category": "user",
+            "chunk_id": 1,
+            "metadata": {"chunk_position": "2/2", "parent_doc_id": "dir/multi.html"},
+        },
+    ]
+    bot = _make_bot(tmp_path, corpus_rows=rows)
 
     read_entries = []
-    tools = bot._build_tools(8000, read_entries, [])
-    known_filename = bot._page_index[0]["filename"]
-    result = _read_tool(tools).invoke({"filename": known_filename, "doc_category": "dev"})
+    tools = bot._build_tools(25, read_entries, [])
+    result = _read_tool(tools).invoke({"filename": "dir/multi.html", "doc_category": "user"})
 
-    assert "not a known documentation page" not in result
+    assert result == "MultiChunk\n\nAlpha beta ga"
     assert len(read_entries) == 1
-    assert read_entries[0]["filename"] == known_filename
+    assert read_entries[0]["url"] == "dir/multi.html"
+    assert read_entries[0]["content"] == result
+
+
+def test_read_page_tool_disambiguates_colliding_filenames(tmp_path):
+    rows = [
+        {
+            "title": "Construction Point",
+            "content": "Construction point body",
+            "url": "https://docs.example.org/ConstructionPlugin/pointFeature.html",
+            "module": "SHAPER",
+            "doc_category": "user",
+            "chunk_id": 0,
+            "metadata": {"chunk_position": "1/1"},
+        },
+        {
+            "title": "Sketch Point",
+            "content": "Sketch point body",
+            "url": "https://docs.example.org/SketchPlugin/pointFeature.html",
+            "module": "SHAPER",
+            "doc_category": "user",
+            "chunk_id": 1,
+            "metadata": {"chunk_position": "1/1"},
+        },
+    ]
+    bot = _make_bot(tmp_path, corpus_rows=rows)
+    read_entries = []
+    tools = bot._build_tools(8000, read_entries, [])
+
+    out = _read_tool(tools).invoke({"filename": "SketchPlugin/pointFeature.html", "doc_category": "user"})
+
+    assert out == "Sketch point body"
+    assert read_entries[0]["url"] == "https://docs.example.org/SketchPlugin/pointFeature.html"
 
 
 def test_read_page_tool_rejects_unknown_filename(tmp_path):
@@ -239,27 +303,51 @@ def test_read_page_tool_rejects_unknown_filename(tmp_path):
     assert read_entries == []
 
 
-def test_read_page_tool_handles_file_not_found(tmp_path, monkeypatch):
-    bot = _make_bot(tmp_path)
-
-    def fake_parse(filepath, doc_category, max_chars):
-        raise FileNotFoundError(f"not found: {filepath}")
-
-    monkeypatch.setattr("core.agentic_chatbot.parse_page", fake_parse)
+def test_agentic_handles_empty_corpus_rows(tmp_path):
+    bot = _make_bot(tmp_path, corpus_rows=[])
     read_entries = []
     tools = bot._build_tools(8000, read_entries, [])
-    known_filename = bot._page_index[0]["filename"]
-    result = _read_tool(tools).invoke({"filename": known_filename, "doc_category": "dev"})
+    result = _read_tool(tools).invoke({"filename": "missing.html", "doc_category": "dev"})
+    assert "not a known documentation page" in result.lower()
 
-    assert "not found" in result.lower() or "error" in result.lower()
-    assert read_entries == []
+
+def test_search_sections_emits_full_url_when_qualified_name_collides(tmp_path, monkeypatch):
+    """e.g. dmol3/keywords/k_charge.htm vs castep/keywords/k_charge.htm both share
+    qualified_name 'keywords/k_charge.htm'. search_sections_tool must emit the full
+    url so a follow-up read_page_tool reads the exact page, not the last colliding one."""
+    rows = [
+        {
+            "title": "DMol3 k_charge", "content": "DMol3 charge body",
+            "url": "dmol3/keywords/k_charge.htm", "module": "MS", "doc_category": "user",
+            "chunk_id": 0, "metadata": {"chunk_position": "1/1", "section_id": "dmol3/keywords/k_charge.htm#root"},
+        },
+        {
+            "title": "CASTEP k_charge", "content": "CASTEP charge body",
+            "url": "castep/keywords/k_charge.htm", "module": "MS", "doc_category": "user",
+            "chunk_id": 0, "metadata": {"chunk_position": "1/1", "section_id": "castep/keywords/k_charge.htm#root"},
+        },
+    ]
+    bot = _make_bot(tmp_path, corpus_rows=rows)
+    monkeypatch.setattr("core.agentic_chatbot.search_pages", lambda *a, **k: [{
+        **bot._entry_by_url["dmol3/keywords/k_charge.htm"],
+        "section_id": "dmol3/keywords/k_charge.htm#root",
+        "section_text": "DMol3 charge body",
+    }])
+
+    read_entries = []
+    tools = bot._build_tools(8000, read_entries, [])
+    search_out = _search_tool(tools).invoke({"query": "DMol3 k_charge"})
+    assert "dmol3/keywords/k_charge.htm" in search_out
+
+    page_out = _read_tool(tools).invoke({"filename": "dmol3/keywords/k_charge.htm", "doc_category": "user"})
+    assert page_out == "DMol3 charge body"
 
 
 # ---------------------------------------------------------------------------
 # ask() orchestration
 # ---------------------------------------------------------------------------
 
-def test_ask_degrades_gracefully_on_graph_recursion_error(tmp_path, monkeypatch):
+def test_ask_degrades_gracefully_on_graph_recursion_error(tmp_path):
     """deepagents/LangGraph raises GraphRecursionError (a hard crash, answer=None)
     when the step budget is exhausted. Unlike a real error, this should return a
     best-effort answer built from whatever pages were read before the budget ran
@@ -268,8 +356,6 @@ def test_ask_degrades_gracefully_on_graph_recursion_error(tmp_path, monkeypatch)
 
     bot = _make_bot(tmp_path)
     known_filename = bot._page_index[0]["filename"]
-    monkeypatch.setattr("core.agentic_chatbot.parse_page",
-                        lambda filepath, doc_category, max_chars: "page text the agent read")
 
     capture = {}
 
@@ -289,7 +375,9 @@ def test_ask_degrades_gracefully_on_graph_recursion_error(tmp_path, monkeypatch)
     assert result["filters"]["grounded"] is True
     assert len(result["sources"]) == 1
     assert result["sources"][0]["filename"] == known_filename
-    assert result["sources"][0]["content"] == "page text the agent read"
+    assert result["sources"][0]["content"] == "page text for ModelAPI_Feature"
+    assert "url" in result["sources"][0]
+    assert "filepath" not in result["sources"][0]
 
 
 def test_ask_graph_recursion_error_with_no_pages_read_still_degrades(tmp_path):
@@ -327,11 +415,9 @@ def test_ask_returns_error_dict_on_agent_exception(tmp_path):
     assert result["filters"]["mode"] == "agentic"
 
 
-def test_ask_builds_sources_and_grounded_true_when_pages_read(tmp_path, monkeypatch):
+def test_ask_builds_sources_and_grounded_true_when_pages_read(tmp_path):
     bot = _make_bot(tmp_path)
     known_filename = bot._page_index[0]["filename"]
-    monkeypatch.setattr("core.agentic_chatbot.parse_page",
-                        lambda filepath, doc_category, max_chars: "page text")
 
     capture = {}
 
@@ -347,14 +433,14 @@ def test_ask_builds_sources_and_grounded_true_when_pages_read(tmp_path, monkeypa
     assert result["answer"] == "The final answer."
     assert len(result["sources"]) == 1
     assert result["sources"][0]["filename"] == known_filename
+    assert result["sources"][0]["url"] == "https://docs.example.org/dev/classModelAPI__Feature.html"
+    assert "filepath" not in result["sources"][0]
     assert result["filters"]["grounded"] is True
 
 
-def test_ask_sources_carry_the_parsed_page_content(tmp_path, monkeypatch):
+def test_ask_sources_carry_the_reconstructed_page_content(tmp_path):
     bot = _make_bot(tmp_path)
     known_filename = bot._page_index[0]["filename"]
-    monkeypatch.setattr("core.agentic_chatbot.parse_page",
-                        lambda filepath, doc_category, max_chars: "The actual page text.")
 
     capture = {}
 
@@ -366,12 +452,14 @@ def test_ask_sources_carry_the_parsed_page_content(tmp_path, monkeypatch):
 
     result = bot.ask("question")
 
-    assert result["sources"][0]["content"] == "The actual page text."
+    assert result["sources"][0]["content"] == "page text for ModelAPI_Feature"
 
 
 def _fake_section(**over):
     base = {
-        "filepath": "/docs/pointFeature.html", "filename": "pointFeature.html",
+        "url": "https://docs.example.org/ConstructionPlugin/pointFeature.html",
+        "filename": "pointFeature.html",
+        "qualified_name": "ConstructionPlugin/pointFeature.html",
         "title": "Construction Point", "module": "SHAPER", "doc_category": "user",
         "section_id": "pointFeature.html#__intro",
         "section_text": "There are five construction point methods.",
@@ -409,8 +497,6 @@ def test_ask_builds_sources_from_sections_and_reads(tmp_path, monkeypatch):
     read_filename = bot._page_index[0]["filename"]
     monkeypatch.setattr("core.agentic_chatbot.search_pages",
                         lambda *a, **k: [_fake_section()])
-    monkeypatch.setattr("core.agentic_chatbot.parse_page",
-                        lambda filepath, doc_category, max_chars: "read page body")
 
     capture = {}
 
@@ -425,7 +511,7 @@ def test_ask_builds_sources_from_sections_and_reads(tmp_path, monkeypatch):
     by_name = {s["filename"]: s for s in result["sources"]}
     assert set(by_name) == {"pointFeature.html", read_filename}
     assert by_name["pointFeature.html"]["content"] == "There are five construction point methods."
-    assert by_name[read_filename]["content"] == "read page body"
+    assert by_name[read_filename]["content"] == "page text for ModelAPI_Feature"
 
 
 def test_ask_grounded_true_when_only_sections_retrieved_no_reads(tmp_path, monkeypatch):

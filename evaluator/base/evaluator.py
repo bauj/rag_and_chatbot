@@ -329,6 +329,7 @@ def _init_inprocess_chatbot() -> None:
             bm25_index=_inprocess_chatbot.bm25_index,
             reranker_score_fn=reranker_score_fn,
             section_select_fn=_inprocess_chatbot.expand_sections,
+            corpus_rows=_inprocess_chatbot.corpus_rows,
         )
     print("Chatbot ready — reused for every question in this run.")
 

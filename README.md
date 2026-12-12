@@ -27,7 +27,7 @@ A chatbot for any project with HTML documentation (Sphinx, Doxygen). Point it at
 ```
 rag_and_chatbot/
 ├── extraction/              # Documentation processing pipeline
-│   ├── process_docs.py      # Main extractor (ChromaDB + page_index.json)
+│   ├── process_docs.py      # Main extractor (ChromaDB)
 │   ├── html_parser.py       # Shared HTML parsing utilities
 │   ├── config.example.json
 │   └── README.md
@@ -113,10 +113,8 @@ python process_docs.py --config config.json
 ```
 
 **Expected output** (in `output_dir`):
-- `chromadb/` — vector database (used by RAG mode)
-- `page_index.json` — page catalogue (used by Agentic mode)
-- `{project_name}_docs.json` / `{project_name}_docs.jsonl` — processed chunks
-- `statistics.json` — extraction stats
+- `chromadb/` — self-contained ChromaDB vector, text, and metadata store (used by both RAG and Agentic modes)
+- `statistics.json` — extraction stats (pass `--export-jsonl` to also dump `{project_name}_docs.jsonl` for debugging)
 
 ### 4. Configure the Chatbot
 
@@ -218,7 +216,6 @@ python chatbot.py --question "How do I create a mesh?" --module MODULE_A --type 
   },
 
   "agentic": {
-    "page_index_path": "../extraction/my_project_docs_extracted/page_index.json",
     "max_chars_per_page": 8000,
     "max_steps": 20
   },
@@ -240,9 +237,9 @@ python chatbot.py --question "How do I create a mesh?" --module MODULE_A --type 
 
 **Reranker:** set to `null` or remove the block to disable reranking (faster, lower quality). Two `type`s: `late_interaction` (default, ColBERT-style MaxSim scoring via `sentence-transformers` `MultiVectorEncoder`, `answerdotai/answerai-colbert-small-v1` — requires `sentence-transformers >= 6.0`) or `cross_encoder` (`BAAI/bge-reranker-v2-m3`). Measured on the SHAPER eval set: quality is a wash between the two, `late_interaction` cuts average answer latency roughly in half (see `notes/late_interaction_reranker_eval_230826.md`).
 
-**Agentic mode:** set `agentic` to `null` or remove the block to disable. When enabled, the web UI and `--mode agentic` CLI flag become available. Requires `page_index.json` produced by the extractor, and the `deepagents` package (`pip install deepagents`, included in `requirements.txt`). Uses LangChain's [deepagents](https://github.com/langchain-ai/deepagents) tool-calling loop: the LLM decides for itself how many search/read cycles to run, bounded by `agentic.max_steps` (default `20`, mapped to the LangGraph recursion limit). `search_sections_tool` returns up to `agentic.section_top_n` (default `5`) reranked, fully-reconstructed doc sections with their text inline, sharing `agentic.section_char_budget` characters (default `15000`); `read_page_tool` fetches a whole page (capped at `agentic.max_chars_per_page`) as an escape hatch.
+**Agentic mode:** set `agentic` to `null` or remove the block to disable (use `{}` to enable with defaults). When enabled, the web UI and `--mode agentic` CLI flag become available. Requires the `deepagents` package (`pip install deepagents`, included in `requirements.txt`). Uses LangChain's [deepagents](https://github.com/langchain-ai/deepagents) tool-calling loop: the LLM decides for itself how many search/read cycles to run, bounded by `agentic.max_steps` (default `20`, mapped to the LangGraph recursion limit). `search_sections_tool` returns up to `agentic.section_top_n` (default `5`) reranked, fully-reconstructed doc sections with their text inline, sharing `agentic.section_char_budget` characters (default `15000`); `read_page_tool` reconstructs a whole page from ChromaDB chunks (capped at `agentic.max_chars_per_page`) as an escape hatch.
 
-**BM25 hybrid retrieval:** on by default (`bm25_enabled: true`) — fuses keyword search (BM25) with vector search via Reciprocal Rank Fusion, in RAG mode's standard (non-deep-dive) path. Requires `{project_name}_docs.jsonl` next to `chromadb_path` (produced by extraction); if that file is missing the chatbot warns at startup and falls back to pure vector search. `title_boost_enabled` (also on by default) adds a third RRF list scoring chunk titles only, collapsed to one hit per page — far more precise for entity-lookup questions; requires `bm25_enabled`.
+**BM25 hybrid retrieval:** on by default (`bm25_enabled: true`) — fuses keyword search (BM25) with vector search via Reciprocal Rank Fusion, in RAG mode's standard (non-deep-dive) path. Loaded directly from ChromaDB at startup. `title_boost_enabled` (also on by default) adds a third RRF list scoring chunk titles only, collapsed to one hit per page — far more precise for entity-lookup questions; requires `bm25_enabled`.
 
 **HyDE retrieval:** set `hyde_enabled: true` to have an LLM write a short hypothetical documentation passage per question and embed *that* (instead of the raw question) for the vector search — helps when questions are phrased very differently from how the docs word things. Costs one extra LLM call per question; BM25 and reranking still use the real question. Opt-in, off by default.
 
@@ -306,7 +303,7 @@ e.g. can follow a cross-reference found mid-read
 LLM final answer
 ```
 
-Agentic mode requires no ChromaDB at query time — it reads the original HTML files directly via the `page_index.json` catalogue produced during extraction. `read_page` only accepts filepaths present in the page index (rejects anything else) — the LLM cannot read arbitrary files off disk.
+Agentic mode derives its page catalog and `read_page_tool` directly from ChromaDB — no raw HTML files or local filepaths are needed at query time, making the `chromadb/` directory completely self-contained and portable. `read_page_tool` only accepts page identifiers present in the ChromaDB catalog (rejecting anything else).
 
 **Response Styles:**
 

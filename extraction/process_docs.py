@@ -144,9 +144,6 @@ class DocumentationProcessor:
                     self.quality_substantial_words = quality["substantial_word_count"]
                     self.substantial_word_count = quality["substantial_word_count"]
 
-        # Page index entries collected during processing
-        self._page_index_entries: List[dict] = []
-
         # Initialize tokenizer for token-aware chunking
         self.use_token_chunking = use_token_chunking and TOKENIZER_AVAILABLE
         self.tokenizer = None
@@ -209,10 +206,6 @@ class DocumentationProcessor:
     @property
     def docs_jsonl_path(self) -> Path:
         return self.output_dir / f"{self.project_name}_docs.jsonl"
-
-    @property
-    def docs_json_path(self) -> Path:
-        return self.output_dir / f"{self.project_name}_docs.json"
 
     def add_module(self, name: str = None, description: str = "", dev_path: str = None, user_path: str = None, methodology_path: str = None, module_name: str = None, url_for_sources_citation: str = ""):
         """Add a module with dev and/or user docs"""
@@ -671,15 +664,6 @@ class DocumentationProcessor:
             del soup
             return []
 
-        # Add page index entry (once per file, only for quality-passing pages)
-        self._page_index_entries.append({
-            "filepath": str(filepath),
-            "filename": filepath.name,
-            "title": get_page_title(str(filepath)),
-            "module": module_name,
-            "doc_category": doc_category,
-        })
-
         # Extract code blocks
         code_blocks = self.extract_code_blocks(soup)
 
@@ -925,20 +909,14 @@ class DocumentationProcessor:
 
         return all_chunks
 
-    def save_chunks(self, chunks: List[DocumentChunk]):
-        """Save chunks to JSON files"""
-        # JSONL
-        jsonl_file = self.docs_jsonl_path
-        with open(jsonl_file, 'w', encoding='utf-8') as f:
-            for chunk in chunks:
-                f.write(json.dumps(asdict(chunk), ensure_ascii=False) + '\n')
-        print(f"\nOK: Saved to {jsonl_file}")
-
-        # JSON
-        json_file = self.docs_json_path
-        with open(json_file, 'w', encoding='utf-8') as f:
-            json.dump([asdict(chunk) for chunk in chunks], f, ensure_ascii=False, indent=2)
-        print(f"OK: Saved to {json_file}")
+    def save_chunks(self, chunks: List[DocumentChunk], export_jsonl: bool = False):
+        """Save extraction statistics (and optionally export chunks as JSONL for debugging)."""
+        if export_jsonl:
+            jsonl_file = self.docs_jsonl_path
+            with open(jsonl_file, 'w', encoding='utf-8') as f:
+                for chunk in chunks:
+                    f.write(json.dumps(asdict(chunk), ensure_ascii=False) + '\n')
+            print(f"\nOK: Exported JSONL to {jsonl_file}")
 
         # Statistics
         stats = {
@@ -1079,6 +1057,8 @@ Examples:
     parser.add_argument("--config", default=None,
                         help="Path to JSON config file (default: config.json in current directory)")
     parser.add_argument("--output", help="Override output directory from config")
+    parser.add_argument("--export-jsonl", action="store_true",
+                        help="Also write <project>_docs.jsonl alongside chromadb/ for debugging")
     args = parser.parse_args()
 
     config_path = args.config or "config.json"
@@ -1117,14 +1097,8 @@ Examples:
         sys.exit(1)
 
     print(f"\nTotal: {len(chunks)} chunks extracted")
-    processor.save_chunks(chunks)
+    processor.save_chunks(chunks, export_jsonl=args.export_jsonl)
     processor.create_chromadb(chunks)
-
-    from html_parser import save_page_index
-    output_dir = processor.output_dir
-    index_path = output_dir / "page_index.json"
-    save_page_index(processor._page_index_entries, str(index_path))
-    print(f"Page index saved: {index_path} ({len(processor._page_index_entries)} pages)")
 
     print(f"\nOK: Done. ChromaDB at {processor.output_dir}/chromadb")
     print("=" * 70)

@@ -100,16 +100,19 @@ def test_save_page_index_creates_parent_dirs(tmp_path):
 
 def _make_index():
     return [
-        {"filepath": "/docs/classModelAPI__Feature.html",
+        {"url": "https://example.com/classModelAPI__Feature.html",
          "filename": "classModelAPI__Feature.html",
+         "qualified_name": "classModelAPI__Feature.html",
          "title": "ModelAPI_Feature Class Reference",
          "module": "SHAPER", "doc_category": "dev"},
-        {"filepath": "/docs/group__ModelAPI.html",
+        {"url": "https://example.com/group__ModelAPI.html",
          "filename": "group__ModelAPI.html",
+         "qualified_name": "group__ModelAPI.html",
          "title": "ModelAPI Group",
          "module": "SHAPER", "doc_category": "dev"},
-        {"filepath": "/docs/tutorial_mesh.html",
+        {"url": "https://example.com/tutorial_mesh.html",
          "filename": "tutorial_mesh.html",
+         "qualified_name": "tutorial_mesh.html",
          "title": "Mesh Tutorial",
          "module": "SHAPER", "doc_category": "user"},
     ]
@@ -166,16 +169,20 @@ def test_search_pages_disambiguates_same_filename_across_plugin_dirs():
     vs SketchPlugin/pointFeature.html). A chunk hit must map back to the page its
     URL actually names, not whichever entry a bare-filename dict happened to keep."""
     idx = [
-        {"filepath": "/docs/gui/ConstructionPlugin/pointFeature.html",
-         "filename": "pointFeature.html", "title": "Construction Point",
+        {"url": "https://example.com/ConstructionPlugin/pointFeature.html",
+         "filename": "pointFeature.html",
+         "qualified_name": "ConstructionPlugin/pointFeature.html",
+         "title": "Construction Point",
          "module": "SHAPER", "doc_category": "user"},
-        {"filepath": "/docs/gui/SketchPlugin/pointFeature.html",
-         "filename": "pointFeature.html", "title": "Sketch Point",
+        {"url": "https://example.com/SketchPlugin/pointFeature.html",
+         "filename": "pointFeature.html",
+         "qualified_name": "SketchPlugin/pointFeature.html",
+         "title": "Sketch Point",
          "module": "SHAPER", "doc_category": "user"},
     ]
     vs = _FakeVectorStore(["ConstructionPlugin/pointFeature.html"])
     results = search_pages(vs, idx, "construction point")
-    assert [r["filepath"] for r in results] == ["/docs/gui/ConstructionPlugin/pointFeature.html"]
+    assert [r["url"] for r in results] == ["https://example.com/ConstructionPlugin/pointFeature.html"]
 
 
 def test_search_pages_finds_dense_hit(dummy=None):
@@ -201,13 +208,29 @@ def test_search_pages_skips_hits_with_no_matching_page_index_entry():
     assert filenames == ["tutorial_mesh.html"]
 
 
-def test_search_pages_exclude_filepaths():
+def test_search_pages_falls_back_to_parent_doc_id_when_url_empty():
+    idx = [{
+        "url": "fallback/page.html",
+        "filename": "page.html",
+        "qualified_name": "fallback/page.html",
+        "title": "Fallback",
+        "module": "MOD",
+        "doc_category": "dev",
+    }]
+    doc = _FakeDoc("", parent_doc_id="fallback/page.html")
+    doc.metadata["url"] = ""
+    vs = _FakeVectorStoreDocs([doc])
+    results = search_pages(vs, idx, "fallback")
+    assert [r["url"] for r in results] == ["fallback/page.html"]
+
+
+def test_search_pages_exclude_urls():
     idx = _make_index()
     vs = _FakeVectorStore(["classModelAPI__Feature.html", "group__ModelAPI.html"])
-    excluded = {"/docs/classModelAPI__Feature.html"}
-    results = search_pages(vs, idx, "ModelAPI", exclude_filepaths=excluded)
-    filepaths = {r["filepath"] for r in results}
-    assert "/docs/classModelAPI__Feature.html" not in filepaths
+    excluded = {"https://example.com/classModelAPI__Feature.html"}
+    results = search_pages(vs, idx, "ModelAPI", exclude_urls=excluded)
+    urls = {r["url"] for r in results}
+    assert "https://example.com/classModelAPI__Feature.html" not in urls
 
 
 def test_search_pages_fuses_bm25_body_channel_when_index_given():
@@ -243,8 +266,8 @@ def test_search_pages_deduplicates_across_channels():
     vs = _FakeVectorStore(["classModelAPI__Feature.html"])
     bm25 = _FakeBM25Index(body_ranked=["classModelAPI__Feature.html"])
     results = search_pages(vs, idx, "ModelAPI Feature class reference", bm25_index=bm25)
-    filepaths = [r["filepath"] for r in results]
-    assert len(filepaths) == len(set(filepaths))
+    urls = [r["url"] for r in results]
+    assert len(urls) == len(set(urls))
 
 
 def test_search_pages_reorders_by_rerank_fn_score():
@@ -314,7 +337,7 @@ def test_search_pages_section_branch_skips_sections_with_no_page_index_entry():
     assert [r["filename"] for r in results] == ["tutorial_mesh.html"]
 
 
-def test_search_pages_section_branch_honors_exclude_filepaths():
+def test_search_pages_section_branch_honors_exclude_urls():
     idx = _make_index()
     vs = _FakeVectorStore(["classModelAPI__Feature.html"])
 
@@ -328,7 +351,7 @@ def test_search_pages_section_branch_honors_exclude_filepaths():
 
     results = search_pages(vs, idx, "ModelAPI",
                            select_sections_fn=select_sections_fn,
-                           exclude_filepaths={"/docs/classModelAPI__Feature.html"})
+                           exclude_urls={"https://example.com/classModelAPI__Feature.html"})
 
     assert [r["filename"] for r in results] == ["group__ModelAPI.html"]
 
@@ -351,11 +374,11 @@ def test_search_pages_section_branch_passes_config_sizes_through():
 
 def _symbol_dedup_index():
     return [
-        {"filepath": "/docs/classSub1.html", "filename": "classSub1.html",
+        {"url": "https://example.com/classSub1.html", "filename": "classSub1.html",
          "title": "Sub1 Class Reference", "module": "SHAPER", "doc_category": "dev"},
-        {"filepath": "/docs/classSub2.html", "filename": "classSub2.html",
+        {"url": "https://example.com/classSub2.html", "filename": "classSub2.html",
          "title": "Sub2 Class Reference", "module": "SHAPER", "doc_category": "dev"},
-        {"filepath": "/docs/classModelAPI__Feature.html", "filename": "classModelAPI__Feature.html",
+        {"url": "https://example.com/classModelAPI__Feature.html", "filename": "classModelAPI__Feature.html",
          "title": "ModelAPI_Feature Class Reference", "module": "SHAPER", "doc_category": "dev"},
     ]
 

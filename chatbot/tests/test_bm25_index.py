@@ -326,3 +326,19 @@ def test_search_titles_drops_pages_without_a_query_token_even_under_k(tmp_path):
     index = BM25Index(str(path))
     results = index.search_titles("Alpha", k=3)
     assert [r.metadata["url"] for r in results] == ["u1"]
+
+
+def test_bm25_index_from_rows_searches_body_and_titles():
+    rows = [
+        _row("The ModelAPI_Feature execute method runs.", title="ModelAPI_Feature", url="u1", section_id="s1"),
+        _row("Installation and setup guide.", title="Install Guide", url="u2", section_id="s2"),
+    ]
+    index = BM25Index.from_rows(rows)
+    assert [r.metadata["url"] for r in index.search("ModelAPI_Feature execute", k=2)] == ["u1"]
+    assert [r.metadata["url"] for r in index.search_titles("ModelAPI_Feature", k=2)] == ["u1"]
+
+
+def test_bm25_index_from_empty_rows():
+    index = BM25Index.from_rows([])
+    assert index.search("anything", k=5) == []
+    assert index.search_titles("anything", k=5) == []

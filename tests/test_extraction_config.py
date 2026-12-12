@@ -38,7 +38,7 @@ def test_output_filenames_from_project_name(tmp_path):
     from process_docs import DocumentationProcessor
     p = DocumentationProcessor(project_name="test_proj", output_dir=str(tmp_path))
     assert p.docs_jsonl_path.name == "test_proj_docs.jsonl"
-    assert p.docs_json_path.name == "test_proj_docs.json"
+    assert not hasattr(p, "docs_json_path")
 
 
 def test_no_default_modules(tmp_path):
