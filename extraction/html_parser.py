@@ -452,6 +452,7 @@ def search_pages(
     page_index: List[Dict[str, Any]],
     query: str,
     k: int = 50,
+    exclude_urls: Optional[Set[str]] = None,
     exclude_filepaths: Optional[Set[str]] = None,
     bm25_index: Optional[Any] = None,
     title_boost_enabled: bool = False,
@@ -462,65 +463,43 @@ def search_pages(
 ) -> List[Dict[str, Any]]:
     """
     Hybrid search over the RAG-mode retrieval channels, mapped back to
-    page_index entries so read_page(filepath=...) keeps working unchanged.
-
-    Fuses up to three ranked CHUNK-level channels via reciprocal rank fusion:
-    dense (always), BM25 body search and BM25 title search (both only when
-    bm25_index is given — a duck-typed object exposing .search(query, k) and
-    .search_titles(query, k), i.e. chatbot/core/bm25_index.BM25Index, passed
-    in rather than imported so this module doesn't depend on chatbot/core).
-    title_boost_enabled gates the title channel same as rag_chatbot.py's
-    _hybrid_retrieve — see [[project-rag-entity-lookup-lesson]]/task #93:
-    dense-only retrieval misses named-entity lookups, which the agentic
-    page-search tool is just as exposed to as the main RAG chain.
-
-    Mirrors RAG mode's own _hybrid_retrieve + _dedup_symbol_copies pipeline:
-    fuse at chunk level, THEN dedup duplicate symbol copies (Doxygen's
-    INLINE_INHERITED_MEMB defect — see _dedup_symbol_copies), THEN collapse to
-    one candidate per page. Doing it in this order — not collapsing to pages
-    first — means dedup sees every chunk of every page, not just whichever
-    chunk a channel happened to rank first; collapsing first can miss a
-    duplicate entirely if that page's first-ranked chunk isn't the one
-    carrying the shared anchor_id.
-
-    rerank_fn, if given, is a duck-typed callable(query, docs) -> scores —
-    i.e. chatbot/core/rag_chatbot.py's DocumentationChatbot.score_against_query,
-    injected the same way bm25_index is — that reorders the final ≤k page
-    candidates by score instead of fusion rank, using each page's chosen
-    representative chunk (the one that survived dedup and collapse below).
-    Only used by the page-level branch.
-
-    select_sections_fn, if given, switches to section-level retrieval
-    (agentic mode): a duck-typed callable(query, chunks, top_n, char_budget)
-    -> List[Document] — i.e. DocumentationChatbot.expand_sections — that
-    reranks the fused + symbol-deduped chunk pool, keeps one representative
-    per section, caps at top_n and rebuilds each survivor's full section
-    text. Each returned Document is re-joined to its page_index entry; the
-    result dicts carry the entry plus 'section_id' and 'section_text'. When
-    None, the page-level branch runs unchanged.
-
-    Chroma chunk metadata may hold a web URL instead of a local filepath
-    (extraction config-dependent), so the join to page_index is done via
-    filename — the raw, unmodified trailing segment of the URL — rather
-    than the url/filepath fields directly.
+    page_index entries derived from ChromaDB metadata.
     """
-    exclude_filepaths = exclude_filepaths or set()
+    excluded = set(exclude_urls or ()) | set(exclude_filepaths or ())
 
-    # Join key = trailing filename, PLUS a <parent-dir>/<filename> qualified key.
-    # Filenames alone are NOT unique across the corpus (e.g. ConstructionPlugin/
-    # pointFeature.html and SketchPlugin/pointFeature.html both end "pointFeature
-    # .html"); keying only on the bare name silently maps a chunk hit to whichever
-    # colliding page the dict kept, handing the agent the wrong page. Chunk URLs
-    # carry the parent dir, so prefer the qualified key and fall back to the bare
-    # name only when the qualified one doesn't match.
+    def _strip_fragment(path: str) -> str:
+        return path.split('#', 1)[0].split('?', 1)[0]
+
     def _qualified(path: str) -> str:
-        parts = [p for p in path.split('#')[0].split('?')[0].split('/') if p]
+        parts = [p for p in _strip_fragment(path).split('/') if p]
         return '/'.join(parts[-2:]) if len(parts) >= 2 else (parts[-1] if parts else '')
 
+    def _entry_id(entry: Dict[str, Any]) -> str:
+        return entry.get('url') or entry.get('filepath', '')
+
+    by_url: Dict[str, Any] = {}
     by_key: Dict[str, Any] = {}
     for e in page_index:
-        by_key.setdefault(e['filename'], e)
-        by_key[_qualified(e['filepath'])] = e
+        eid = _entry_id(e)
+        if eid:
+            by_url[_strip_fragment(eid)] = e
+            by_key.setdefault(_qualified(eid), e)
+        if e.get('qualified_name'):
+            by_key.setdefault(e['qualified_name'], e)
+        if e.get('filename'):
+            by_key.setdefault(e['filename'], e)
+
+    def _match_entry(raw_url: str) -> Optional[Dict[str, Any]]:
+        if not raw_url:
+            return None
+        clean = _strip_fragment(raw_url)
+        if clean in by_url:
+            return by_url[clean]
+        qualified = _qualified(clean)
+        if qualified in by_key:
+            return by_key[qualified]
+        bare = qualified.split('/')[-1]
+        return by_key.get(bare)
 
     fetch_k = k * 4  # over-fetch; dedup + collapse-to-page + join will shrink it
 
@@ -534,29 +513,17 @@ def search_pages(
     deduped_chunks = _dedup_symbol_copies(fused_chunks)
 
     if select_sections_fn is not None:
-        # Section-level branch (agentic mode): hand the fused + symbol-deduped
-        # chunk pool to the injected DocumentationChatbot.expand_sections, which
-        # reranks, keeps one representative per section_id, caps at top_n and
-        # rebuilds each survivor's full section text. Re-join each returned
-        # section to its page_index entry via the same qualified-filename
-        # lookup the page branch uses.
         section_docs = select_sections_fn(query, deduped_chunks, top_n, char_budget)
         sections: List[Dict[str, Any]] = []
-        seen_section_paths: Set[str] = set()
+        seen_section_ids: Set[str] = set()
         for doc in section_docs:
-            url = doc.metadata.get('url', '')
-            if not url:
+            entry = _match_entry(doc.metadata.get('url') or doc.metadata.get('parent_doc_id', ''))
+            if entry is None:
                 continue
-            qualified = _qualified(url)
-            bare = qualified.split('/')[-1]
-            key = qualified if qualified in by_key else (bare if bare in by_key else None)
-            if key is None:
+            eid = _entry_id(entry)
+            if eid in seen_section_ids or eid in excluded:
                 continue
-            entry = by_key[key]
-            filepath = entry['filepath']
-            if filepath in seen_section_paths or filepath in exclude_filepaths:
-                continue
-            seen_section_paths.add(filepath)
+            seen_section_ids.add(eid)
             sections.append({
                 **entry,
                 'section_id': doc.metadata.get('section_id', ''),
@@ -565,32 +532,27 @@ def search_pages(
         return sections
 
     seen: Set[str] = set()
-    result_keys: List[str] = []
-    key_to_doc: Dict[str, Any] = {}
+    result_entries: List[Dict[str, Any]] = []
+    entry_to_doc: Dict[str, Any] = {}
     for doc in deduped_chunks:
-        url = doc.metadata.get('url', '')
-        if not url:
-            continue
-        qualified = _qualified(url)
-        bare = qualified.split('/')[-1]
-        key = qualified if qualified in by_key else (bare if bare in by_key else None)
-        if key is None:
+        entry = _match_entry(doc.metadata.get('url') or doc.metadata.get('parent_doc_id', ''))
+        if entry is None:
             continue  # chunk has no matching page_index entry — skip rather than guess
 
-        filepath = by_key[key]['filepath']
-        if filepath in seen or filepath in exclude_filepaths:
+        eid = _entry_id(entry)
+        if eid in seen or eid in excluded:
             continue
-        seen.add(filepath)
-        result_keys.append(key)
-        key_to_doc[key] = doc
+        seen.add(eid)
+        result_entries.append(entry)
+        entry_to_doc[eid] = doc
 
-        if len(result_keys) >= k:
+        if len(result_entries) >= k:
             break
 
-    if rerank_fn is not None and result_keys:
-        scored_docs = [key_to_doc[key] for key in result_keys]
+    if rerank_fn is not None and result_entries:
+        scored_docs = [entry_to_doc[_entry_id(e)] for e in result_entries]
         scores = rerank_fn(query, scored_docs)
-        result_keys = [key for _score, key in
-                       sorted(zip(scores, result_keys), key=lambda x: float(x[0]), reverse=True)]
+        result_entries = [e for _score, e in
+                          sorted(zip(scores, result_entries), key=lambda x: float(x[0]), reverse=True)]
 
-    return [by_key[key] for key in result_keys]
+    return result_entries

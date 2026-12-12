@@ -18,18 +18,55 @@ from langchain_core.runnables import RunnableLambda
 from langchain_core.prompts import PromptTemplate
 
 
-def _bare_chatbot(bm25_index=None, jsonl_path="/nonexistent/corpus.jsonl"):
+def _fake_vectorstore_from_rows(rows):
+    """Build a minimal fake Chroma vectorstore exposing _collection for load_corpus_rows."""
+    ids = [f"{i:06d}" for i in range(len(rows))]
+    docs = [r.get("content", "") for r in rows]
+    metas = []
+    for i, r in enumerate(rows):
+        m = r.get("metadata", {})
+        metas.append({
+            "title": r.get("title", ""),
+            "url": r.get("url", ""),
+            "doc_type": r.get("doc_type", ""),
+            "hierarchy": r.get("hierarchy", ""),
+            "chunk_id": r.get("chunk_id", i),
+            "module": r.get("module", ""),
+            "doc_category": r.get("doc_category", ""),
+            "parent_doc_id": m.get("parent_doc_id", ""),
+            "chunk_position": m.get("chunk_position", ""),
+            "quality_score": m.get("quality_score", 0.0),
+            "has_code": m.get("has_code", False),
+            "section_id": m.get("section_id", ""),
+        })
+
+    col = MagicMock()
+    col.count.return_value = len(ids)
+
+    def _get(limit=None, offset=0, include=None):
+        end = offset + limit if limit is not None else len(ids)
+        return {
+            "ids": ids[offset:end],
+            "documents": docs[offset:end],
+            "metadatas": metas[offset:end],
+        }
+
+    col.get.side_effect = _get
+    vs = MagicMock()
+    vs._collection = col
+    return vs
+
+
+def _bare_chatbot(bm25_index=None, vectorstore=None):
     """
     Build a DocumentationChatbot instance without running __init__ (which
     loads a real ChromaDB + LLM). Only sets the attributes _hybrid_retrieve needs.
-
-    jsonl_path defaults to a path that does not exist, so section reconstruction
-    finds no corpus unless a test deliberately supplies one.
     """
     from core.rag_chatbot import DocumentationChatbot
     bot = DocumentationChatbot.__new__(DocumentationChatbot)
     bot.bm25_index = bm25_index
-    bot.config = MagicMock(bm25_jsonl_path=jsonl_path)
+    bot.vectorstore = vectorstore
+    bot.config = MagicMock()
     return bot
 
 
@@ -653,11 +690,10 @@ def _memitem(page: str, anchor: str, hierarchy: str, content: str = "inherited d
     )
 
 
-def _rerank_bot(scores=None, bm25_index=None, jsonl_path="/nonexistent/corpus.jsonl"):
+def _rerank_bot(scores=None, bm25_index=None, vectorstore=None):
     """Chatbot stub whose reranker scores docs in the order they are given."""
-    bot = _bare_chatbot(bm25_index=bm25_index, jsonl_path=jsonl_path)
-    bot.config = MagicMock(top_n_after_rerank=15, expansion_char_budget=60000,
-                           bm25_jsonl_path=jsonl_path)
+    bot = _bare_chatbot(bm25_index=bm25_index, vectorstore=vectorstore)
+    bot.config = MagicMock(top_n_after_rerank=15, expansion_char_budget=60000)
     bot.reranker = MagicMock()
     if scores is None:
         bot.reranker.predict = lambda pairs: [float(len(pairs) - i) for i in range(len(pairs))]
@@ -842,7 +878,7 @@ def test_full_section_text_returns_empty_for_an_unknown_section():
 
 def test_full_section_text_returns_empty_when_the_corpus_file_is_missing():
     """No BM25 index and no JSONL on disk: expansion degrades, never raises."""
-    bot = _bare_chatbot(bm25_index=None, jsonl_path="/nonexistent/corpus.jsonl")
+    bot = _bare_chatbot(bm25_index=None)
 
     assert bot._full_section_text("s1") == ""
 
@@ -1013,40 +1049,34 @@ def test_rerank_stops_expanding_once_the_char_budget_is_spent():
 # from the configured path when no BM25 index is in memory to borrow them from.
 # ---------------------------------------------------------------------------
 
-def _write_corpus(tmp_path, rows):
-    path = tmp_path / "corpus.jsonl"
-    path.write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
-    return str(path)
-
-
-def test_full_section_text_loads_the_corpus_when_bm25_is_disabled(tmp_path):
+def test_full_section_text_loads_the_corpus_when_bm25_is_disabled():
     sid = "https://docs.example.org/classA.html#__summary"
-    path = _write_corpus(tmp_path, _corpus_rows(sid, "A", ["alpha beta", "beta gamma"]))
+    vs = _fake_vectorstore_from_rows(_corpus_rows(sid, "A", ["alpha beta", "beta gamma"]))
 
-    bot = _bare_chatbot(bm25_index=None, jsonl_path=path)
+    bot = _bare_chatbot(bm25_index=None, vectorstore=vs)
 
     assert bot._full_section_text(sid) == "A\n\nalpha beta gamma"
 
 
-def test_full_section_text_prefers_the_loaded_bm25_rows_over_rereading_the_file(tmp_path):
-    """The BM25 index already holds the corpus; don't parse it a second time."""
+def test_full_section_text_prefers_the_loaded_bm25_rows_over_rereading_chroma():
+    """The BM25 index already holds the corpus; don't re-read Chroma a second time."""
     sid = "https://docs.example.org/classA.html#__summary"
-    path = _write_corpus(tmp_path, _corpus_rows(sid, "A", ["from disk"]))
+    vs = _fake_vectorstore_from_rows(_corpus_rows(sid, "A", ["from chroma"]))
     in_memory = _FakeCorpus(_corpus_rows(sid, "A", ["from memory"]))
 
-    bot = _bare_chatbot(bm25_index=in_memory, jsonl_path=path)
+    bot = _bare_chatbot(bm25_index=in_memory, vectorstore=vs)
 
     assert bot._full_section_text(sid) == "A\n\nfrom memory"
 
 
-def test_rerank_expands_from_the_corpus_with_bm25_disabled(tmp_path):
+def test_rerank_expands_from_the_corpus_with_bm25_disabled():
     """The end of the chain that broke when section_text left the metadata."""
     sid = "https://docs.example.org/classA.html#__summary"
-    path = _write_corpus(tmp_path, _corpus_rows(sid, "A", ["alpha beta", "beta gamma"]))
+    vs = _fake_vectorstore_from_rows(_corpus_rows(sid, "A", ["alpha beta", "beta gamma"]))
     doc = Document(page_content="A\n\nalpha beta",
                    metadata={"url": sid.split("#")[0], "section_id": sid, "chunk_position": "1/2"})
 
-    bot = _rerank_bot(bm25_index=None, jsonl_path=path)
+    bot = _rerank_bot(bm25_index=None, vectorstore=vs)
     result = bot._select_context("q", [doc])
 
     assert result[0].page_content == "A\n\nalpha beta gamma"
@@ -1359,8 +1389,8 @@ def test_select_context_routes_to_late_interaction_when_configured():
     bot.config = MagicMock(
         reranker=RerankerConfig(model="fake-colbert", type="late_interaction"),
         top_n_after_rerank=15, expansion_char_budget=60000,
-        bm25_jsonl_path="/nonexistent/corpus.jsonl",
     )
+    bot.vectorstore = None
     bot.bm25_index = None
     bot.reranker = MagicMock()
     bot.reranker.encode_query = lambda queries: "query_emb"
@@ -1573,3 +1603,55 @@ def test_initialize_llm_passes_request_timeout(monkeypatch, configured_timeout, 
     bot._initialize_llm()
 
     assert captured["timeout"] == expected
+
+
+def test_load_bm25_index_reads_from_chromadb_not_jsonl():
+    from core.rag_chatbot import DocumentationChatbot
+    from core.bm25_index import BM25Index
+
+    rows = [
+        {
+            "title": "ModelAPI_Feature",
+            "content": "The execute method runs the feature.",
+            "url": "classModelAPI__Feature.html",
+            "module": "SHAPER",
+            "doc_category": "dev",
+            "chunk_id": 0,
+            "metadata": {"section_id": "classModelAPI__Feature.html#root", "chunk_position": "1/1"},
+        },
+        {
+            "title": "Install",
+            "content": "How to install.",
+            "url": "install.html",
+            "module": "SHAPER",
+            "doc_category": "user",
+            "chunk_id": 1,
+            "metadata": {"section_id": "install.html#root", "chunk_position": "1/1"},
+        },
+    ]
+    bot = DocumentationChatbot.__new__(DocumentationChatbot)
+    bot.config = MagicMock(bm25_enabled=True)
+    bot.vectorstore = _fake_vectorstore_from_rows(rows)
+
+    idx = bot._load_bm25_index()
+
+    assert isinstance(idx, BM25Index)
+    assert len(idx.rows) == 2
+    hits = idx.search("execute feature", k=2)
+    assert [h.metadata["url"] for h in hits] == ["classModelAPI__Feature.html"]
+
+
+def test_corpus_rows_cached_across_bm25_and_section_expansion():
+    from core.rag_chatbot import DocumentationChatbot
+
+    sid = "classA.html#__summary"
+    vs = _fake_vectorstore_from_rows(_corpus_rows(sid, "A", ["alpha beta", "beta gamma"]))
+    bot = DocumentationChatbot.__new__(DocumentationChatbot)
+    bot.config = MagicMock(bm25_enabled=True)
+    bot.vectorstore = vs
+
+    bot.bm25_index = bot._load_bm25_index()
+    text = bot._full_section_text(sid)
+
+    assert text == "A\n\nalpha beta gamma"
+    assert vs._collection.get.call_count == 1

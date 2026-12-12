@@ -382,7 +382,8 @@ Examples:
             print("Loading agentic chatbot (deepagents)...")
             agentic_chatbot = AgenticChatbot(config, vectorstore=chatbot.vectorstore, bm25_index=chatbot.bm25_index,
                                               reranker_score_fn=reranker_score_fn,
-                                              section_select_fn=chatbot.expand_sections)
+                                              section_select_fn=chatbot.expand_sections,
+                                              corpus_rows=chatbot.corpus_rows)
             print("Agentic chatbot ready.")
         except ImportError as e:
             if args.mode == 'agentic':

@@ -131,6 +131,7 @@ def test_init_inprocess_agentic_wires_reranker_and_section_expand(monkeypatch):
             self.vectorstore = "VS"
             self.bm25_index = "BM"
             self.reranker = object()
+            self.corpus_rows = ["ROW"]
 
         def score_against_query(self, *a):
             return []
@@ -153,6 +154,7 @@ def test_init_inprocess_agentic_wires_reranker_and_section_expand(monkeypatch):
     kw = captured["agentic_kwargs"]
     assert kw["reranker_score_fn"] == captured["doc"].score_against_query
     assert kw["section_select_fn"] == captured["doc"].expand_sections
+    assert kw["corpus_rows"] == ["ROW"]
 
 
 def test_run_evaluation_defaults_to_all_metrics(monkeypatch):

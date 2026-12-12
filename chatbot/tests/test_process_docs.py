@@ -7,58 +7,62 @@ EXTRACTION_DIR = Path(__file__).parent.parent.parent / "extraction"
 if str(EXTRACTION_DIR) not in sys.path:
     sys.path.insert(0, str(EXTRACTION_DIR))
 
-from process_docs import DocumentationProcessor
+from process_docs import DocumentationProcessor, DocumentChunk
 from bs4 import BeautifulSoup
 
 
-def test_page_index_entries_initialized_empty(tmp_path):
-    """DocumentationProcessor starts with empty _page_index_entries."""
+def _sample_chunk():
+    return DocumentChunk(
+        title="MyClass Reference",
+        content="MyClass Reference\n\nSome documentation content.",
+        url="classMyClass.html",
+        doc_type="class",
+        hierarchy="MyClass",
+        chunk_id=0,
+        metadata={"section_id": "classMyClass.html#root", "chunk_position": "1/1"},
+        module="test_module",
+        doc_category="dev",
+    )
+
+
+def test_save_chunks_writes_only_statistics_by_default(tmp_path):
+    """Default extraction writes only statistics.json (no JSONL or JSON dumps)."""
     config = {
         "project_name": "test",
         "output_dir": str(tmp_path),
-        "modules": {},
+        "modules": {"test_module": {"description": "desc"}},
         "embedding": {"model": "all-MiniLM-L6-v2", "type": "local"},
         "chunking": {"max_tokens": 384, "overlap_tokens": 50, "char_chunk_size": 1000, "char_overlap": 200},
         "quality": {"min_score": 0.3, "min_word_count": 50, "substantial_word_count": 100},
     }
     processor = DocumentationProcessor(config)
-    assert hasattr(processor, '_page_index_entries')
-    assert processor._page_index_entries == []
+    processor.save_chunks([_sample_chunk()])
+
+    assert (tmp_path / "statistics.json").exists()
+    assert not (tmp_path / "test_docs.jsonl").exists()
+    assert not (tmp_path / "test_docs.json").exists()
 
 
-def test_process_file_adds_page_index_entry(tmp_path):
-    """process_file adds an entry to _page_index_entries for quality-passing pages."""
-    # Create minimal HTML that passes quality filters
-    html = """<html><body>
-    <h1>MyClass Reference</h1>
-    <p>""" + " ".join(["word"] * 120) + """</p>
-    </body></html>"""
-    html_file = tmp_path / "classMyClass.html"
-    html_file.write_text(html)
-
+def test_save_chunks_with_export_jsonl_writes_jsonl_only(tmp_path):
+    """--export-jsonl writes <project>_docs.jsonl alongside statistics.json, never *_docs.json."""
     config = {
         "project_name": "test",
         "output_dir": str(tmp_path),
-        "modules": {},
+        "modules": {"test_module": {"description": "desc"}},
         "embedding": {"model": "all-MiniLM-L6-v2", "type": "local"},
         "chunking": {"max_tokens": 384, "overlap_tokens": 50, "char_chunk_size": 1000, "char_overlap": 200},
         "quality": {"min_score": 0.3, "min_word_count": 50, "substantial_word_count": 100},
     }
     processor = DocumentationProcessor(config)
-    processor.process_file(str(html_file), "test_module", "dev")
+    processor.save_chunks([_sample_chunk()], export_jsonl=True)
 
-    assert len(processor._page_index_entries) == 1
-    entry = processor._page_index_entries[0]
-    assert entry["filepath"] == str(html_file)
-    assert entry["filename"] == "classMyClass.html"
-    assert entry["module"] == "test_module"
-    assert entry["doc_category"] == "dev"
-    assert "title" in entry
+    assert (tmp_path / "statistics.json").exists()
+    assert (tmp_path / "test_docs.jsonl").exists()
+    assert not (tmp_path / "test_docs.json").exists()
 
 
 def test_process_file_skips_low_quality_pages(tmp_path):
-    """process_file does NOT add entry for pages that fail the quality filter."""
-    # Too few words to pass quality filter
+    """process_file returns [] for pages that fail the quality filter."""
     html = "<html><body><p>too short</p></body></html>"
     html_file = tmp_path / "short.html"
     html_file.write_text(html)
@@ -72,9 +76,7 @@ def test_process_file_skips_low_quality_pages(tmp_path):
         "quality": {"min_score": 0.3, "min_word_count": 50, "substantial_word_count": 100},
     }
     processor = DocumentationProcessor(config)
-    processor.process_file(str(html_file), "test_module", "dev")
-
-    assert processor._page_index_entries == []
+    assert processor.process_file(str(html_file), "test_module", "dev") == []
 
 
 def test_extract_content_doxygen_preserves_code_block():

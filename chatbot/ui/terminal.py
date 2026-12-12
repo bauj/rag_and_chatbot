@@ -275,7 +275,7 @@ class TerminalUI:
                 if user_input.lower() == 'bm25':
                     if self.chatbot.bm25_index is None:
                         print("Warning: BM25 is not available (needs bm25_enabled: true in config.json "
-                              "and the extraction JSONL next to chromadb_path)\n")
+                              "and a non-empty ChromaDB)\n")
                     else:
                         bm25_enabled = not bm25_enabled
                         status = "enabled" if bm25_enabled else "disabled"

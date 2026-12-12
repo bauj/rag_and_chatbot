@@ -1,8 +1,7 @@
 # Documentation Extraction Pipeline
 
 Processes HTML documentation (Sphinx, Doxygen) into:
-- a **ChromaDB vector database** for RAG mode
-- a **`page_index.json`** catalogue for Agentic mode
+- a self-contained **ChromaDB** store (embeddings, chunk text, and metadata for both RAG and Agentic modes)
 
 ## Usage
 
@@ -99,31 +98,11 @@ Generated in `output_dir`:
 
 ```
 my_project_docs_extracted/
-├── chromadb/                    # Vector database (used by RAG mode)
-├── page_index.json              # Page catalogue (used by Agentic mode)
-├── my_project_docs.json         # All chunks (JSON)
-├── my_project_docs.jsonl        # All chunks (JSONL, one per line)
+├── chromadb/                    # Self-contained vector + text + metadata store (RAG + Agentic)
 └── statistics.json              # Per-module chunk counts and quality stats
 ```
 
-### page_index.json
-
-A flat list of all processed HTML pages with metadata used by `AgenticChatbot` to search and select pages at query time:
-
-```json
-[
-  {
-    "filename": "classModelAPI__Feature.html",
-    "filepath": "/abs/path/to/module_a/html/classModelAPI__Feature.html",
-    "title": "ModelAPI_Feature Class Reference",
-    "module": "MODULE_A",
-    "doc_category": "dev"
-  },
-  ...
-]
-```
-
-Point `chatbot/config.json → agentic.page_index_path` at this file to enable Agentic mode.
+Pass `--export-jsonl` to `process_docs.py` if you also want a `<project>_docs.jsonl` dump for debugging.
 
 ## Pipeline
 
@@ -146,8 +125,7 @@ Chunking (token-aware or character-based)
         ↓
 Metadata enrichment (module, doc_category, parent_doc_id, section_id, position, quality_score, has_code)
         ↓
-ChromaDB storage (cosine similarity, persistent)   ← RAG mode
-page_index.json (flat page catalogue)              ← Agentic mode
+ChromaDB storage (cosine similarity, persistent)   ← RAG + Agentic modes
 ```
 
 ### Per-symbol Doxygen chunking

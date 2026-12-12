@@ -7,22 +7,19 @@ from core.config import ChatbotConfig
 
 def test_agentic_config_defaults():
     from core.config import AgenticConfig
-    cfg = AgenticConfig(page_index_path="/tmp/idx.json")
+    cfg = AgenticConfig()
     assert cfg.max_chars_per_page == 8000
 
 
 def test_agentic_config_custom_values():
     from core.config import AgenticConfig
-    cfg = AgenticConfig(
-        page_index_path="/tmp/idx.json",
-        max_chars_per_page=4000,
-    )
+    cfg = AgenticConfig(max_chars_per_page=4000)
     assert cfg.max_chars_per_page == 4000
 
 
 def test_agentic_config_section_defaults():
     from core.config import AgenticConfig
-    cfg = AgenticConfig(page_index_path="/tmp/idx.json")
+    cfg = AgenticConfig()
     assert cfg.section_top_n == 5
     assert cfg.section_char_budget == 15000
 
@@ -31,7 +28,6 @@ def test_agentic_config_section_custom_from_json(tmp_path):
     config_json = tmp_path / "config.json"
     config_json.write_text(json.dumps({
         "agentic": {
-            "page_index_path": "/tmp/page_index.json",
             "section_top_n": 8,
             "section_char_budget": 25000,
         }
@@ -47,14 +43,41 @@ def test_chatbot_config_agentic_from_json(tmp_path):
         "project_name": "test",
         "chromadb_path": "/tmp/db",
         "agentic": {
-            "page_index_path": "/tmp/page_index.json",
             "max_chars_per_page": 4000,
         }
     }))
     cfg = ChatbotConfig.load(str(config_json))
     assert cfg.agentic is not None
-    assert cfg.agentic.page_index_path == "/tmp/page_index.json"
     assert cfg.agentic.max_chars_per_page == 4000
+
+
+def test_chatbot_config_agentic_empty_dict_enables_agentic_mode(tmp_path):
+    config_json = tmp_path / "config.json"
+    config_json.write_text(json.dumps({
+        "project_name": "test",
+        "chromadb_path": "/tmp/db",
+        "agentic": {},
+    }))
+    cfg = ChatbotConfig.load(str(config_json))
+    assert cfg.agentic is not None
+    assert cfg.agentic.max_steps == 20
+
+
+def test_chatbot_config_legacy_page_index_path_warns_and_ignores(tmp_path, capsys):
+    config_json = tmp_path / "config.json"
+    config_json.write_text(json.dumps({
+        "project_name": "test",
+        "chromadb_path": "/tmp/db",
+        "agentic": {
+            "page_index_path": "/tmp/old_page_index.json",
+            "max_steps": 12,
+        },
+    }))
+    cfg = ChatbotConfig.load(str(config_json))
+    out = capsys.readouterr().out
+    assert cfg.agentic is not None
+    assert cfg.agentic.max_steps == 12
+    assert "page_index_path" in out and "deprecated" in out.lower()
 
 
 def test_chatbot_config_agentic_null_from_json(tmp_path):
@@ -84,20 +107,15 @@ def test_bm25_enabled_from_json(tmp_path):
     assert cfg.bm25_enabled is True
 
 
-def test_bm25_jsonl_path_derived_from_chromadb_path():
-    cfg = ChatbotConfig(project_name="test", chromadb_path="/tmp/test_docs_extracted/chromadb")
-    assert cfg.bm25_jsonl_path == "/tmp/test_docs_extracted/test_docs.jsonl"
-
-
 def test_agentic_config_max_steps_default():
     from core.config import AgenticConfig
-    cfg = AgenticConfig(page_index_path="/tmp/idx.json")
+    cfg = AgenticConfig()
     assert cfg.max_steps == 20
 
 
 def test_agentic_config_max_steps_custom():
     from core.config import AgenticConfig
-    cfg = AgenticConfig(page_index_path="/tmp/idx.json", max_steps=10)
+    cfg = AgenticConfig(max_steps=10)
     assert cfg.max_steps == 10
 
 

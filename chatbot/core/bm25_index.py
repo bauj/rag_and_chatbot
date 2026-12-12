@@ -104,16 +104,26 @@ def _contains_any(term_freqs: dict, query_tokens: List[str]) -> bool:
 
 
 class BM25Index:
-    """Keyword (BM25) search over the extraction pipeline's JSONL corpus."""
+    """Keyword (BM25) search over the corpus chunks (loaded from ChromaDB or JSONL)."""
 
     def __init__(self, jsonl_path: str):
-        self.rows: List[dict] = []
+        rows: List[dict] = []
         with open(jsonl_path, encoding='utf-8') as f:
             for line in f:
                 line = line.strip()
                 if line:
-                    self.rows.append(json.loads(line))
+                    rows.append(json.loads(line))
+        self._init_from_rows(rows)
 
+    @classmethod
+    def from_rows(cls, rows: List[dict]) -> "BM25Index":
+        """Construct a BM25Index directly from in-memory corpus rows."""
+        instance = cls.__new__(cls)
+        instance._init_from_rows(rows)
+        return instance
+
+    def _init_from_rows(self, rows: List[dict]) -> None:
+        self.rows: List[dict] = list(rows)
         tokenized_corpus = [_tokenize(row.get('content', '')) for row in self.rows]
         self._bm25 = BM25Okapi(tokenized_corpus) if tokenized_corpus else None
 

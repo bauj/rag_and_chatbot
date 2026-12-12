@@ -23,6 +23,7 @@ from langgraph.errors import GraphRecursionError
 
 from .bm25_index import BM25Index
 from .config import ChatbotConfig
+from .corpus_loader import load_corpus_rows, join_page_chunks, build_page_catalog
 from .debug_trace_writer import DebugTraceWriter
 from .grounding_judge import check_grounding, llm_builtin_classifier
 
@@ -30,7 +31,7 @@ _EXTRACTION_DIR = Path(__file__).parent.parent.parent / "extraction"
 if str(_EXTRACTION_DIR) not in sys.path:
     sys.path.insert(0, str(_EXTRACTION_DIR))
 
-from html_parser import parse_page, search_pages  # noqa: E402
+from html_parser import search_pages  # noqa: E402
 
 
 def _sum_token_usage(messages) -> Optional[Dict[str, int]]:
@@ -57,18 +58,19 @@ def _sum_token_usage(messages) -> Optional[Dict[str, int]]:
 
 def _build_sources(read_entries: List[dict],
                    retrieved_sections: Optional[List[dict]] = None) -> List[dict]:
-    """Dedup, by filepath, the pages the agent saw — read via read_page_tool or
+    """Dedup, by url, the pages the agent saw — read via read_page_tool or
     returned as sections by search_sections_tool — preserving order and carrying
     the text through for the evaluator's groundedness grading (#114). Pages read
     in full take precedence over the section-text copy when both are present."""
     seen = set()
     sources = []
     for entry in list(read_entries) + list(retrieved_sections or []):
-        if entry["filepath"] in seen:
+        url = entry["url"]
+        if url in seen:
             continue
-        seen.add(entry["filepath"])
+        seen.add(url)
         sources.append({
-            "filepath": entry["filepath"],
+            "url": url,
             "filename": entry["filename"],
             "title": entry["title"],
             "module": entry["module"],
@@ -136,7 +138,8 @@ class AgenticChatbot:
     """
 
     def __init__(self, config: ChatbotConfig, vectorstore: Chroma, bm25_index: Optional[BM25Index] = None,
-                 reranker_score_fn: Optional[Any] = None, section_select_fn: Optional[Any] = None):
+                 reranker_score_fn: Optional[Any] = None, section_select_fn: Optional[Any] = None,
+                 corpus_rows: Optional[List[dict]] = None):
         if config.agentic is None:
             raise ValueError(
                 "AgenticChatbot requires config.agentic to be set. "
@@ -163,22 +166,23 @@ class AgenticChatbot:
         self._reranker_score_fn = reranker_score_fn
         self._section_select_fn = section_select_fn
 
-        index_path = Path(self._agentic_cfg.page_index_path)
-        if not index_path.is_absolute():
-            index_path = Path(__file__).parent.parent / self._agentic_cfg.page_index_path
-        index_path = index_path.resolve()
+        rows = corpus_rows if corpus_rows is not None else load_corpus_rows(vectorstore)
+        self._page_index, self._chunks_by_url = build_page_catalog(rows)
+        self._entry_by_url = {e["url"]: e for e in self._page_index}
+        qualified_counts: Dict[str, int] = {}
+        for e in self._page_index:
+            qn = e["qualified_name"]
+            qualified_counts[qn] = qualified_counts.get(qn, 0) + 1
+        self._ambiguous_qualified = {qn for qn, count in qualified_counts.items() if count > 1}
+        self._entry_by_qualified = {
+            e["qualified_name"]: e
+            for e in self._page_index
+            if e["qualified_name"] not in self._ambiguous_qualified
+        }
+        self._entry_by_filename: Dict[str, dict] = {}
+        for e in self._page_index:
+            self._entry_by_filename.setdefault(e["filename"], e)
 
-        if not index_path.exists():
-            raise FileNotFoundError(f"Page index not found: {index_path}")
-
-        import json
-        try:
-            with open(index_path, encoding='utf-8') as f:
-                self._page_index: List[dict] = json.load(f)
-        except json.JSONDecodeError as e:
-            raise ValueError(f"Page index is not valid JSON: {e}")
-
-        self._entry_by_filename = {e['filename']: e for e in self._page_index}
         self._debug_writer = DebugTraceWriter(
             debug_dir=getattr(self._agentic_cfg, "debug_dir", "debug_traces")
         )
@@ -210,7 +214,11 @@ class AgenticChatbot:
         vectorstore = self._vectorstore
         page_index = self._page_index
         bm25_index = self._bm25_index
+        entry_by_url = self._entry_by_url
+        entry_by_qualified = self._entry_by_qualified
         entry_by_filename = self._entry_by_filename
+        ambiguous_qualified = self._ambiguous_qualified
+        chunks_by_url = self._chunks_by_url
         rerank_fn = self._reranker_score_fn
         section_select_fn = self._section_select_fn
         section_top_n = self._agentic_cfg.section_top_n
@@ -220,7 +228,7 @@ class AgenticChatbot:
         @self._tool_decorator
         def search_sections_tool(query: str) -> str:
             """Search the documentation for the sections most relevant to a query.
-            Returns each section's page filename, title, module, and its text."""
+            Returns each section's page identifier, title, module, and its text."""
             candidates = search_pages(
                 vectorstore, page_index, query,
                 bm25_index=bm25_index,
@@ -234,31 +242,38 @@ class AgenticChatbot:
             if not candidates:
                 return "No matches for " + query + ". Try a broader or alternative term, or search a related feature category."
             for e in candidates:
-                key = e.get("section_id") or e["filepath"]
+                key = e.get("section_id") or e["url"]
                 if key not in seen_section_keys:
                     seen_section_keys.add(key)
                     retrieved_sections.append(e)
+            def _display_id(entry: dict) -> str:
+                qn = entry.get("qualified_name") or entry["filename"]
+                return entry["url"] if qn in ambiguous_qualified else qn
+
             return "\n\n".join(
-                f"[{i}] {e['filename']} | {e['title']} | {e['module']}/{e['doc_category']}\n"
+                f"[{i}] {_display_id(e)} | {e['title']} | {e['module']}/{e['doc_category']}\n"
                 f"{e.get('section_text', '')}"
                 for i, e in enumerate(candidates, 1)
             )
 
         @self._tool_decorator
-        def read_page_tool(filename: str, doc_category: str) -> str:
+        def read_page_tool(filename: str, doc_category: str = "") -> str:
             """Read and return the full text content of a documentation page. The
             filename must be one returned by search_sections_tool — other
             filenames are rejected."""
-            entry = entry_by_filename.get(filename)
+            clean = filename.split("#", 1)[0].split("?", 1)[0]
+            entry = (
+                entry_by_url.get(clean)
+                or entry_by_qualified.get(clean)
+                or entry_by_filename.get(clean)
+            )
             if entry is None:
                 return (
                     f"Error: {filename!r} is not a known documentation page. "
                     "Only use filenames returned by search_sections_tool."
                 )
-            try:
-                content = parse_page(entry['filepath'], doc_category, max_chars=max_chars_per_page)
-            except FileNotFoundError:
-                return f"Error: page file not found on disk: {entry['filepath']}"
+            chunks = chunks_by_url.get(entry["url"], [])
+            content = join_page_chunks(chunks)[:max_chars_per_page]
             read_entries.append({**entry, "content": content})
             return content
 
