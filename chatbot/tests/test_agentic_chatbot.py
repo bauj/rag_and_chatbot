@@ -697,3 +697,56 @@ def test_ask_missing_ssl_cert_file_raises(tmp_path):
 
     with pytest.raises(FileNotFoundError):
         bot.ask("question")
+
+
+@pytest.mark.parametrize("configured_timeout, expected", [
+    (180.0, 180.0),
+    (60.0, 60.0),
+    (None, None),
+])
+def test_ask_passes_request_timeout_to_model(tmp_path, configured_timeout, expected):
+    config = _make_config(tmp_path)
+    config.llm.request_timeout = configured_timeout
+    bot = AgenticChatbot(config, vectorstore=MagicMock())
+    captured = {}
+
+    def fake_chat_openai(**kwargs):
+        captured.update(kwargs)
+        return MagicMock()
+
+    bot._ChatOpenAI = fake_chat_openai
+    bot._create_deep_agent = lambda model, tools, system_prompt: _FakeDeepAgent(lambda _m: [_FakeMsg("answer")])
+
+    bot.ask("question")
+
+    assert captured["timeout"] == expected
+
+
+def test_ask_wires_request_timeout_into_ssl_http_client(tmp_path):
+    system_bundles = [
+        "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+        "/etc/ssl/certs/ca-certificates.crt",
+    ]
+    bundle = next((p for p in system_bundles if Path(p).exists()), None)
+    if bundle is None:
+        pytest.skip("no system CA bundle found to use as a fake cert file")
+    cert_path = tmp_path / "cert.pem"
+    cert_path.write_text(Path(bundle).read_text())
+
+    config = _make_config(tmp_path)
+    config.llm.ssl_cert_file = str(cert_path)
+    config.llm.request_timeout = 75.0
+    bot = AgenticChatbot(config, vectorstore=MagicMock())
+    captured = {}
+
+    def fake_chat_openai(**kwargs):
+        captured.update(kwargs)
+        return MagicMock()
+
+    bot._ChatOpenAI = fake_chat_openai
+    bot._create_deep_agent = lambda model, tools, system_prompt: _FakeDeepAgent(lambda _m: [_FakeMsg("answer")])
+
+    bot.ask("question")
+
+    assert captured["timeout"] == 75.0
+    assert captured["http_client"].timeout.read == 75.0

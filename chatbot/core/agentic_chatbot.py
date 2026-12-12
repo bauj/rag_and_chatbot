@@ -181,13 +181,17 @@ class AgenticChatbot:
             "api_key": llm_cfg.api_key,
             "temperature": temperature if temperature is not None else self.config.temperature,
             "max_tokens": max_tokens if max_tokens is not None else self.config.max_tokens,
+            "timeout": llm_cfg.request_timeout,
         }
         if llm_cfg.ssl_cert_file:
             import httpx
             cert_path = Path(llm_cfg.ssl_cert_file).expanduser().resolve()
             if not cert_path.exists():
                 raise FileNotFoundError(f"SSL certificate file not found: {cert_path}")
-            kwargs["http_client"] = httpx.Client(verify=str(cert_path))
+            kwargs["http_client"] = httpx.Client(
+                verify=str(cert_path),
+                timeout=llm_cfg.request_timeout,
+            )
         return self._ChatOpenAI(**kwargs)
 
     def _build_tools(self, max_chars_per_page: int, read_entries: List[dict],

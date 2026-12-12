@@ -217,6 +217,7 @@ class DocumentationChatbot:
                 temperature=temperature if temperature is not None else self.config.temperature,
                 max_completion_tokens=None,  # prevent langchain-openai from sending this field
                 streaming=True,
+                timeout=llm_cfg.request_timeout,
                 model_kwargs={"max_tokens": effective_max_tokens},
             )
         return llm

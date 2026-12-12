@@ -1546,3 +1546,30 @@ def test_embedding_compat_warns_and_starts_when_endpoint_is_down(capsys):
     assert "could not embed a test query with 'text-embedding-3-small' at http://embed.local/v1" in out
     assert "ConnectionError: Connection refused" in out
     assert "until the embedding endpoint is reachable" in out
+
+
+@pytest.mark.parametrize("configured_timeout, expected", [
+    (180.0, 180.0),
+    (45.0, 45.0),
+    (None, None),
+])
+def test_initialize_llm_passes_request_timeout(monkeypatch, configured_timeout, expected):
+    """_initialize_llm forwards llm.request_timeout as ChatOpenAI's timeout."""
+    import core.rag_chatbot as rag_mod
+    from core.config import ChatbotConfig
+
+    captured = {}
+
+    def fake_chat_openai(**kwargs):
+        captured.update(kwargs)
+        return MagicMock()
+
+    monkeypatch.setattr(rag_mod, "ChatOpenAI", fake_chat_openai)
+
+    bot = rag_mod.DocumentationChatbot.__new__(rag_mod.DocumentationChatbot)
+    bot.config = ChatbotConfig(project_name="test", chromadb_path="/tmp/db/chromadb")
+    bot.config.llm.request_timeout = configured_timeout
+
+    bot._initialize_llm()
+
+    assert captured["timeout"] == expected

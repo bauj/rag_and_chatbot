@@ -15,6 +15,13 @@ class LLMConfig:
     model: str = "mistral"
     api_key: str = "dummy"
     ssl_cert_file: Optional[str] = None
+    request_timeout: Optional[float] = 180.0
+
+    def __post_init__(self):
+        if self.request_timeout is not None and self.request_timeout <= 0:
+            raise ValueError(
+                f"llm.request_timeout must be positive or None, got {self.request_timeout!r}"
+            )
 
 
 @dataclass

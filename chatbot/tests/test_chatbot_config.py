@@ -132,3 +132,38 @@ def test_title_boost_enabled_from_json(tmp_path):
     }))
     cfg = ChatbotConfig.load(str(config_json))
     assert cfg.title_boost_enabled is True
+
+
+def test_llm_config_request_timeout_default():
+    from core.config import LLMConfig
+    cfg = LLMConfig()
+    assert cfg.request_timeout == 180.0
+
+
+def test_llm_config_request_timeout_from_json(tmp_path):
+    config_json = tmp_path / "config.json"
+    config_json.write_text(json.dumps({
+        "project_name": "test",
+        "chromadb_path": "/tmp/db/chromadb",
+        "llm": {"request_timeout": 90},
+    }))
+    cfg = ChatbotConfig.load(str(config_json))
+    assert cfg.llm.request_timeout == 90
+
+
+def test_llm_config_request_timeout_null_from_json(tmp_path):
+    config_json = tmp_path / "config.json"
+    config_json.write_text(json.dumps({
+        "project_name": "test",
+        "chromadb_path": "/tmp/db/chromadb",
+        "llm": {"request_timeout": None},
+    }))
+    cfg = ChatbotConfig.load(str(config_json))
+    assert cfg.llm.request_timeout is None
+
+
+@pytest.mark.parametrize("bad_timeout", [0, -1, -0.5])
+def test_llm_config_request_timeout_non_positive_raises(bad_timeout):
+    from core.config import LLMConfig
+    with pytest.raises(ValueError, match="request_timeout"):
+        LLMConfig(request_timeout=bad_timeout)

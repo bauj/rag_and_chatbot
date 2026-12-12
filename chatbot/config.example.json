@@ -9,7 +9,9 @@
     "model": "mistral",
     "api_key": "dummy",
     "_comment_api_key": "Use 'dummy' for local models. Use your actual API key for hosted providers.",
-    "ssl_cert_file": null
+    "ssl_cert_file": null,
+    "request_timeout": 180,
+    "_comment_request_timeout": "HTTP request timeout in seconds for LLM API calls (default: 180). Set to null to disable."
   },
 
   "embedding": {
