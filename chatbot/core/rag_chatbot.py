@@ -102,7 +102,16 @@ class DocumentationChatbot:
 
         emb_cfg = self.config.embedding
         if emb_cfg.type == "local":
-            embeddings = HuggingFaceEmbeddings(model_name=emb_cfg.model)
+            try:
+                embeddings = HuggingFaceEmbeddings(model_name=emb_cfg.model)
+            except OSError as e:
+                raise RuntimeError(
+                    f"Failed to load local embedding model '{emb_cfg.model}' "
+                    f"(HF offline mode is enabled): {e}\n"
+                    f"Download it first with:\n"
+                    f"  python download_models.py --from-config\n"
+                    f"  # or: python download_models.py --embedding {emb_cfg.model}"
+                ) from e
         else:
             from langchain_openai import OpenAIEmbeddings
             embeddings = OpenAIEmbeddings(
@@ -248,7 +257,16 @@ class DocumentationChatbot:
                     "Upgrade it: pip install -U sentence-transformers"
                 )
             print(f"DEBUG : load late-interaction reranker ({model}) ...")
-            return MultiVectorEncoder(model)
+            try:
+                return MultiVectorEncoder(model)
+            except OSError as e:
+                raise RuntimeError(
+                    f"Failed to load local late_interaction reranker '{model}' "
+                    f"(HF offline mode is enabled): {e}\n"
+                    f"Download it first with:\n"
+                    f"  python download_models.py --from-config\n"
+                    f"  # or: python download_models.py --reranker {model}"
+                ) from e
 
         try:
             from sentence_transformers import CrossEncoder
@@ -258,7 +276,16 @@ class DocumentationChatbot:
                 "Install it: pip install sentence-transformers"
             )
         print(f"DEBUG : load reranker ({model}) ...")
-        return CrossEncoder(model)
+        try:
+            return CrossEncoder(model)
+        except OSError as e:
+            raise RuntimeError(
+                f"Failed to load local cross_encoder reranker '{model}' "
+                f"(HF offline mode is enabled): {e}\n"
+                f"Download it first with:\n"
+                f"  python download_models.py --from-config\n"
+                f"  # or: python download_models.py --reranker {model}"
+            ) from e
 
     def _load_bm25_index(self) -> Optional[BM25Index]:
         """Load the BM25 keyword index if bm25_enabled and its JSONL corpus exists."""

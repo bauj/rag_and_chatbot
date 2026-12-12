@@ -79,18 +79,29 @@ pip install -r requirements.txt
 
 ### 2. Download Local Models
 
-If you are using local embeddings or reranking (the default), download the models once:
+If you are using local embeddings or reranking, selectively download only the models you need to `~/.cache/huggingface/hub`:
 
 ```bash
-python download_models.py
+# Download only what is configured in extraction/config.json + chatbot/config.json
+python download_models.py --from-config
+
+# Or pick a named profile (default when no flags are passed: recommended)
+python download_models.py --profile recommended
+python download_models.py --list-profiles
+
+# Or download a specific model (add --dry-run to preview)
+python download_models.py --embedding ibm-granite/granite-embedding-97m-multilingual-r2
+python download_models.py --reranker answerdotai/answerai-colbert-small-v1
 ```
 
-This downloads to `~/.cache/huggingface/hub`:
-- `all-MiniLM-L6-v2` — embedding model (required for local embeddings)
-- `answerdotai/answerai-colbert-small-v1` — late-interaction reranker model (default; required if `reranker.type: "late_interaction"`)
-- `BAAI/bge-reranker-v2-m3` — cross-encoder reranker model (required only if `reranker.type: "cross_encoder"` is set instead)
+| Profile | Embedding model | Reranker model | Notes |
+|---|---|---|---|
+| `recommended` *(default)* | `ibm-granite/granite-embedding-97m-multilingual-r2` | `answerdotai/answerai-colbert-small-v1` (`late_interaction`) | 200+ langs, 32K ctx, fast English CPU reranking (~520 MB) |
+| `english-fast` | `sentence-transformers/all-MiniLM-L6-v2` | `answerdotai/answerai-colbert-small-v1` (`late_interaction`) | Fastest CPU indexing & query on English corpora (~220 MB) |
+| `multilingual` | `ibm-granite/granite-embedding-97m-multilingual-r2` | `VAGOsolutions/SauerkrautLM-Multi-ModernColBERT` (`late_interaction`) | Full multilingual embed + 7-lang EU rerank (~990 MB; slow on CPU) |
+| `cross-encoder` | `sentence-transformers/all-MiniLM-L6-v2` | `BAAI/bge-reranker-v2-m3` (`cross_encoder`) | Legacy cross-encoder stack (~2.3 GB) |
 
-> **Offline use:** the chatbot runs with `HF_HUB_OFFLINE=1` by default, so models must be downloaded before first use. Skip this step only if you are using API-based embeddings and no reranker.
+> **Offline use:** the chatbot runs with `HF_HUB_OFFLINE=1` by default, so models must be downloaded before first use. If a configured model is missing from cache, startup prints the exact `download_models.py` command to fetch it. Skip this step if you use API-based embeddings (`embedding.type: "api"`) and `reranker: null`.
 
 ### 3. Extract Documentation
 

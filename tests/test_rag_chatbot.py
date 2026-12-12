@@ -113,3 +113,54 @@ def test_select_context_deduplicates_by_section_id():
     result = bot._select_context("query", docs)
     assert len(result) == 1
     assert result[0].page_content == "full section"
+
+
+def test_load_vectorstore_missing_local_model_hints_download_command(tmp_path, monkeypatch):
+    import pytest
+    from core.config import ChatbotConfig, EmbeddingConfig
+
+    db_dir = tmp_path / "chromadb"
+    db_dir.mkdir()
+    cfg = ChatbotConfig(
+        project_name="proj",
+        chromadb_path=str(db_dir),
+        embedding=EmbeddingConfig(model="ibm-granite/granite-embedding-97m-multilingual-r2", type="local"),
+    )
+    bot = DocumentationChatbot.__new__(DocumentationChatbot)
+    bot.config = cfg
+
+    def _fail_hf(*args, **kwargs):
+        raise OSError("Cannot find the requested files in the cached path")
+
+    monkeypatch.setattr("core.rag_chatbot.HuggingFaceEmbeddings", _fail_hf)
+
+    with pytest.raises(RuntimeError) as exc:
+        bot._load_vectorstore()
+    msg = str(exc.value)
+    assert "download_models.py" in msg
+    assert "ibm-granite/granite-embedding-97m-multilingual-r2" in msg
+
+
+def test_load_reranker_missing_local_model_hints_download_command(monkeypatch):
+    import pytest
+    import sentence_transformers
+    from core.config import ChatbotConfig, RerankerConfig
+
+    cfg = ChatbotConfig(
+        project_name="proj",
+        reranker=RerankerConfig(model="VAGOsolutions/SauerkrautLM-Multi-ModernColBERT", type="late_interaction"),
+    )
+    bot = DocumentationChatbot.__new__(DocumentationChatbot)
+    bot.config = cfg
+
+    def _fail_mve(*args, **kwargs):
+        raise OSError("Offline mode: model not cached")
+
+    monkeypatch.setattr(sentence_transformers, "MultiVectorEncoder", _fail_mve)
+
+    with pytest.raises(RuntimeError) as exc:
+        bot._load_reranker()
+    msg = str(exc.value)
+    assert "download_models.py" in msg
+    assert "VAGOsolutions/SauerkrautLM-Multi-ModernColBERT" in msg
+    assert "--reranker VAGOsolutions/SauerkrautLM-Multi-ModernColBERT" in msg
