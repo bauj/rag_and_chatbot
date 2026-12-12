@@ -549,6 +549,59 @@ def test_ask_unknown_name_flag_surviving_retry_still_degrades(tmp_path, monkeypa
     assert result["answer"] != "still bad answer"
 
 
+def test_ask_grounding_retry_requires_complete_standalone_answer(tmp_path, monkeypatch):
+    """Retry replaces the entire previous answer, so the retry prompt must
+    tell the model to return a complete answer (not just a patched snippet)."""
+    bot = _make_bot(tmp_path)
+    seen_inputs = []
+
+    def fake_check_grounding(answer, observations, llm_classify_fn=None):
+        if len(seen_inputs) == 1:
+            return [{"call": "Run", "kind": "ambiguous_overload", "reason": "multiple documented signatures"}]
+        return []
+
+    def fake_agent_fn(messages):
+        seen_inputs.append(messages)
+        return [_FakeMsg("answer")]
+
+    monkeypatch.setattr("core.agentic_chatbot.check_grounding", fake_check_grounding)
+    _install_fake_agent(bot, fake_agent_fn)
+
+    bot.ask("multi-part question")
+
+    assert len(seen_inputs) == 2
+    retry_prompt = seen_inputs[1][-1]["content"].lower()
+    assert "complete" in retry_prompt
+    assert "original question" in retry_prompt
+    assert "only the corrected" in retry_prompt
+    assert "fix only these calls" not in retry_prompt
+
+
+def test_system_prompt_guides_cross_references_and_subquestion_completeness(tmp_path):
+    """Agent should follow explicit cross-references ('see ...') and verify
+    every sub-question is answered before stopping."""
+    bot = _make_bot(tmp_path)
+    captured = {}
+
+    def fake_create_deep_agent(**kwargs):
+        captured["system_prompt"] = kwargs["system_prompt"]
+        class _FakeAgent:
+            def invoke(self, _in, config=None):
+                return {"messages": [_FakeMsg("ok")]}
+        return _FakeAgent()
+
+    bot._create_deep_agent = fake_create_deep_agent
+    bot._build_model = lambda *_a, **_kw: object()
+    bot.ask("multi-hop question")
+
+    prompt = captured["system_prompt"].lower()
+    assert "cross-reference" in prompt
+    assert "follow" in prompt
+    assert "sub-question" in prompt
+    assert "never tell the user" in prompt
+    assert "actual values" in prompt
+
+
 def test_ask_normal_answer_is_not_flagged_degraded(tmp_path):
     bot = _make_bot(tmp_path)
     _install_fake_agent(bot, lambda _m: [_FakeMsg("A clean prose answer.")])
