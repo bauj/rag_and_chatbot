@@ -3,8 +3,11 @@ Web interface for Documentation Chatbot using Gradio
 Handles web UI, formatting, and Gradio-specific logic
 """
 
+import os
 from pathlib import Path
-from typing import List
+import re
+from typing import Dict, List, Optional
+from urllib.parse import quote
 import gradio as gr
 
 # Handle both package and direct script execution
@@ -18,23 +21,123 @@ except ImportError:
 class WebUI:
     """Gradio web interface for documentation chatbot"""
 
-    def __init__(self, chatbot: DocumentationChatbot, agentic_chatbot=None):
+    def __init__(
+        self,
+        chatbot: DocumentationChatbot,
+        agentic_chatbot=None,
+        corpus_manager=None,
+        docs_dirs: Optional[Dict[str, str]] = None,
+    ):
         """
         Initialize web UI
 
         Args:
             chatbot: DocumentationChatbot instance
             agentic_chatbot: Optional AgenticChatbot instance (deepagents-backed)
+            corpus_manager: Optional CorpusManager for multi-corpus switching
+            docs_dirs: Optional mapping of corpus_name -> local HTML docs directory
+                       to serve statically at /local-docs/<corpus>/ for clickable links
         """
         self.chatbot = chatbot
         self.agentic_chatbot = agentic_chatbot
+        self.corpus_manager = corpus_manager
+        self._docs_dirs: Dict[str, Path] = {}
+        if docs_dirs:
+            for name, raw_dir in docs_dirs.items():
+                if not raw_dir:
+                    continue
+                p = Path(raw_dir).expanduser().resolve()
+                if p.is_dir():
+                    self._docs_dirs[name] = p
 
-    def _format_answer_markdown(self, result: dict) -> str:
+    def _active_corpus_key(self, selected_corpus: Optional[str] = None) -> str:
+        if selected_corpus:
+            return selected_corpus
+        if self.corpus_manager is not None:
+            return self.corpus_manager.default_corpus
+        return getattr(getattr(self.chatbot, "config", None), "project_name", "docs")
+
+    def _source_link_url(self, raw_url: str, corpus_name: Optional[str]) -> Optional[str]:
+        """Resolve a source's `url` into a browser-clickable HTTP/relative URL, or None."""
+        if not raw_url:
+            return None
+        stripped = raw_url.strip()
+        if stripped.startswith(("http://", "https://")):
+            return stripped
+
+        key = self._active_corpus_key(corpus_name)
+        docs_dir = self._docs_dirs.get(key)
+        if docs_dir is None:
+            return None
+
+        # Split optional #anchor and normalize relative path safely inside docs_dir
+        file_part, sep, anchor = stripped.partition("#")
+        rel = file_part.lstrip("/")
+        if rel.startswith("./"):
+            rel = rel[2:]
+
+        candidates = [rel]
+        if not rel.startswith("content/"):
+            candidates.append(f"content/{rel}")
+
+        for cand in candidates:
+            target = (docs_dir / cand).resolve()
+            try:
+                target.relative_to(docs_dir)
+            except ValueError:
+                continue
+            if target.is_file():
+                encoded_corpus = quote(key, safe="")
+                encoded_path = quote(cand, safe="/")
+                anchor_suffix = f"#{quote(anchor, safe='')}" if sep and anchor else ""
+                return f"/local-docs/{encoded_corpus}/{encoded_path}{anchor_suffix}"
+
+        return None
+
+    @staticmethod
+    def _clean_excerpt(text: str, max_chars: int = 800) -> str:
+        """Reflow BS4 single-newline-per-inline-tag artifacts while keeping paragraphs & code fences."""
+        text = text.strip()
+        if not text:
+            return ""
+        # Split on fenced code blocks so code formatting stays untouched
+        parts = re.split(r"(```[\s\S]*?```)", text)
+        cleaned_parts = []
+        for idx, part in enumerate(parts):
+            if idx % 2 == 1:
+                cleaned_parts.append(part.strip())
+                continue
+            paragraphs = re.split(r"\n{2,}", part)
+            reflowed = []
+            for para in paragraphs:
+                line = re.sub(r"\s*\n\s*", " ", para).strip()
+                line = re.sub(r"\s+([,.;:!?])", r"\1", line)
+                line = re.sub(r"\(\s+", "(", line)
+                line = re.sub(r"\s+\)", ")", line)
+                line = re.sub(r" {2,}", " ", line)
+                if line:
+                    reflowed.append(line)
+            if reflowed:
+                cleaned_parts.append("\n\n".join(reflowed))
+
+        cleaned = "\n\n".join(cleaned_parts)
+        if len(cleaned) > max_chars:
+            cleaned = cleaned[:max_chars].rsplit(" ", 1)[0].rstrip() + "..."
+        return cleaned.replace("</details>", "&lt;/details&gt;")
+
+    def _resolve_chatbots(self, selected_corpus: Optional[str] = None):
+        """Return (chatbot, agentic_chatbot) for the selected corpus without mutating self."""
+        if self.corpus_manager is not None and selected_corpus:
+            return self.corpus_manager.get(selected_corpus)
+        return self.chatbot, self.agentic_chatbot
+
+    def _format_answer_markdown(self, result: dict, corpus_name: Optional[str] = None) -> str:
         """
         Format answer as markdown for Gradio
 
         Args:
             result: Result dict from chatbot.ask()
+            corpus_name: Active corpus name for resolving optional local HTML links
 
         Returns:
             Markdown-formatted answer string
@@ -67,7 +170,22 @@ class WebUI:
                 mod = source.get("module", "?")
                 dtype = source.get("doc_category", "?")
                 modules_used.add(mod)
-                answer += f"{i}. [{mod}/{dtype}] [{title}]({url})\n"
+
+                href = self._source_link_url(url, corpus_name)
+                if href:
+                    answer += f"{i}. [{mod}/{dtype}] [{title}]({href})\n"
+                else:
+                    loc = f" (`{url}`)" if url else ""
+                    answer += f"\n**{i}. [{mod}/{dtype}] {title}**{loc}\n"
+                    raw_excerpt = source.get("full_content") or source.get("content") or ""
+                    excerpt = self._clean_excerpt(raw_excerpt)
+                    if excerpt:
+                        quoted = "\n".join(f"> {ln}" if ln else ">" for ln in excerpt.splitlines())
+                        answer += (
+                            "\n<details>\n<summary>View excerpt</summary>\n\n"
+                            f"{quoted}\n\n"
+                            "</details>\n\n"
+                        )
 
             if len(modules_used) > 1:
                 answer += f"\n*Uses {len(modules_used)} modules: {', '.join(sorted(modules_used))}*"
@@ -124,16 +242,19 @@ class WebUI:
         # Agentic params
         max_chars_per_page: int,
         max_steps: int,
+        selected_corpus: Optional[str] = None,
     ) -> str:
         """Handle incoming chat message."""
-        if mode == "Agentic" and self.agentic_chatbot is not None:
+        active_chatbot, active_agentic = self._resolve_chatbots(selected_corpus)
+
+        if mode == "Agentic" and active_agentic is not None:
             try:
-                result = self.agentic_chatbot.ask(
+                result = active_agentic.ask(
                     message,
                     max_steps=max_steps,
                     max_tokens=answer_length,
                 )
-                return self._format_answer_markdown(result)
+                return self._format_answer_markdown(result, corpus_name=selected_corpus)
             except Exception as e:
                 return f"**Error:** {str(e)}"
 
@@ -146,7 +267,7 @@ class WebUI:
             style_config = ChatbotConfig.RESPONSE_STYLES.get(response_style, {})
             temperature = style_config.get("temperature")
 
-            result = self.chatbot.ask(
+            result = active_chatbot.ask(
                 message,
                 module=module,
                 doc_type=doc_type,
@@ -160,7 +281,7 @@ class WebUI:
                 bm25_enabled=bm25_enabled,
             )
 
-            return self._format_answer_markdown(result)
+            return self._format_answer_markdown(result, corpus_name=selected_corpus)
 
         except Exception as e:
             return f"**Error:** {str(e)}"
@@ -190,15 +311,32 @@ class WebUI:
         has_bm25 = self.chatbot.bm25_index is not None
         agentic_cfg = self.agentic_chatbot._agentic_cfg if has_agentic else None
 
-        with gr.Blocks(title=f"{project} Documentation Chatbot") as demo:
+        has_multi_corpus = (
+            self.corpus_manager is not None
+            and len(self.corpus_manager.corpus_names) >= 2
+        )
+        initial_title = (
+            self.corpus_manager.default_corpus if has_multi_corpus else project
+        )
+
+        with gr.Blocks(title=f"{initial_title} Documentation Chatbot") as demo:
             with gr.Row():
                 with gr.Column(scale=10):
-                    gr.Markdown(f"# {project} Documentation Chatbot")
+                    header_md = gr.Markdown(f"# {initial_title} Documentation Chatbot")
                 with gr.Column(scale=1, min_width=120):
                     theme_toggle = gr.Button("Switch theme", size="sm", elem_id="theme-toggle-btn")
 
             with gr.Row():
                 with gr.Column(scale=1, min_width=240):
+                    corpus_dropdown = None
+                    if has_multi_corpus:
+                        corpus_dropdown = gr.Dropdown(
+                            choices=self.corpus_manager.corpus_names,
+                            value=self.corpus_manager.default_corpus,
+                            label="Corpus",
+                            info="Switch documentation corpus (clears the current chat).",
+                        )
+                        gr.Markdown("---")
 
                     # ── Mode toggle (only shown when at least one agentic mode is available) ──
                     mode_choices = ["RAG"]
@@ -366,30 +504,58 @@ class WebUI:
                     )
 
                 with gr.Column(scale=3):
+                    chat_display = gr.Chatbot(
+                        height=800,
+                        latex_delimiters=[
+                            {"left": "$$", "right": "$$", "display": True},
+                            {"left": "$", "right": "$", "display": False},
+                            {"left": "\\[", "right": "\\]", "display": True},
+                            {"left": "\\(", "right": "\\)", "display": False},
+                        ],
+                    )
+                    additional_inputs = [
+                        mode_radio,
+                        module_filter,
+                        doc_type_filter,
+                        response_style,
+                        deep_dive,
+                        search_depth,
+                        reranker_enabled,
+                        top_n,
+                        hyde_enabled,
+                        bm25_enabled,
+                        answer_length,
+                        max_chars_per_page,
+                        max_steps,
+                    ]
+                    if corpus_dropdown is not None:
+                        additional_inputs.append(corpus_dropdown)
+
                     chatbot_interface = gr.ChatInterface(
                         fn=self._handle_message,
-                        additional_inputs=[
-                            mode_radio,
-                            module_filter,
-                            doc_type_filter,
-                            response_style,
-                            deep_dive,
-                            search_depth,
-                            reranker_enabled,
-                            top_n,
-                            hyde_enabled,
-                            bm25_enabled,
-                            answer_length,
-                            max_chars_per_page,
-                            max_steps,
-                        ],
+                        additional_inputs=additional_inputs,
                         examples=examples,
                         title=None,
                         description=None,
-                        chatbot=gr.Chatbot(height=800),
+                        chatbot=chat_display,
                     )
 
             # ── Event handlers ────────────────────────────────────────────────────
+            if corpus_dropdown is not None:
+                def _on_corpus_change(selected_corpus):
+                    new_bot, _ = self.corpus_manager.get(selected_corpus)
+                    return (
+                        gr.update(choices=["All"] + new_bot.available_modules, value="All"),
+                        gr.update(value="All"),
+                        gr.update(value=f"# {selected_corpus} Documentation Chatbot"),
+                        [],
+                    )
+
+                corpus_dropdown.change(
+                    fn=_on_corpus_change,
+                    inputs=[corpus_dropdown],
+                    outputs=[module_filter, doc_type_filter, header_md, chat_display],
+                )
             if has_agentic:
                 def _on_mode_change(mode):
                     return (
@@ -446,15 +612,16 @@ class WebUI:
 
         return demo
 
-    def launch(self, share: bool = False, port: int = 7860):
+    def launch(self, share: bool = False, port: int = 7860, server_name: Optional[str] = None):
         """
         Launch web interface
 
         Args:
             share: Create public URL via Gradio
             port: Port number for web server
+            server_name: Host interface to bind (defaults to GRADIO_SERVER_NAME or 127.0.0.1)
         """
-        
+        host = server_name or os.environ.get("GRADIO_SERVER_NAME", "127.0.0.1")
         demo = self._build_gradio_interface()
 
         class BlackColor(gr.themes.Color):
@@ -491,7 +658,27 @@ class WebUI:
         )
 
         print("\n" + "=" * 70)
-        print(f"Starting web interface on http://localhost:{port}")
+        print(f"Starting web interface on http://{host}:{port}")
+        if self._docs_dirs:
+            print("Serving local HTML docs for clickable source links:")
+            for name, d in self._docs_dirs.items():
+                print(f"  - {name}: {d} -> /local-docs/{quote(name, safe='')}/")
         print("=" * 70)
 
-        demo.launch(share=share, server_name="127.0.0.1", server_port=port, theme=theme)
+        if self._docs_dirs and not share:
+            from fastapi import FastAPI
+            from fastapi.staticfiles import StaticFiles
+            import uvicorn
+
+            app = FastAPI()
+            for name, docs_dir in self._docs_dirs.items():
+                mount_path = f"/local-docs/{quote(name, safe='')}"
+                app.mount(
+                    mount_path,
+                    StaticFiles(directory=str(docs_dir), html=True),
+                    name=f"local_docs_{name}",
+                )
+            gr.mount_gradio_app(app, demo, path="/", theme=theme)
+            uvicorn.run(app, host=host, port=port)
+        else:
+            demo.launch(share=share, server_name=host, server_port=port, theme=theme)
