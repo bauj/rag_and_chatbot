@@ -68,13 +68,23 @@ class DocumentationChatbot:
     Returns structured data that UI layers can format as needed.
     """
 
-    def __init__(self, config: ChatbotConfig, skip_reranker: bool = False):
+    def __init__(
+        self,
+        config: ChatbotConfig,
+        skip_reranker: bool = False,
+        preloaded_embeddings: Any = None,
+        preloaded_reranker: Any = None,
+    ):
         """
         skip_reranker: skip loading the configured reranker model. no-rag mode
         never touches self.reranker, so loading it (e.g. a ColBERT
         MultiVectorEncoder) would be pure per-question startup cost for no benefit.
+        preloaded_embeddings / preloaded_reranker: optional already-loaded model
+        instances shared across corpora by CorpusManager to avoid duplicating
+        heavy weights in RAM.
         """
         self.config = config
+        self.embeddings = preloaded_embeddings
         print("DEBUG : load vector store ...")
         self.vectorstore = self._load_vectorstore()
         print("DEBUG : detect modules ...")
@@ -83,7 +93,12 @@ class DocumentationChatbot:
         self.llm = self._initialize_llm()
         print("DEBUG : create prompt ...")
         self.base_prompt = self._create_prompt()
-        self.reranker = None if skip_reranker else self._load_reranker()
+        if skip_reranker:
+            self.reranker = None
+        elif preloaded_reranker is not None:
+            self.reranker = preloaded_reranker
+        else:
+            self.reranker = self._load_reranker()
         self.bm25_index = self._load_bm25_index()
         self.hyde_llm = self._initialize_llm(temperature=0.0) if config.hyde_enabled else None
         self.no_rag_prompt = self._create_no_rag_prompt()
@@ -101,26 +116,31 @@ class DocumentationChatbot:
                 f"Run the processor first: cd ../extraction && python process_docs.py --config config.json"
             )
 
-        emb_cfg = self.config.embedding
-        if emb_cfg.type == "local":
-            try:
-                embeddings = HuggingFaceEmbeddings(model_name=emb_cfg.model)
-            except OSError as e:
-                raise RuntimeError(
-                    f"Failed to load local embedding model '{emb_cfg.model}' "
-                    f"(HF offline mode is enabled): {e}\n"
-                    f"Download it first with:\n"
-                    f"  python download_models.py --from-config\n"
-                    f"  # or: python download_models.py --embedding {emb_cfg.model}"
-                ) from e
+        preloaded = getattr(self, "embeddings", None)
+        if preloaded is not None:
+            embeddings = preloaded
         else:
-            from langchain_openai import OpenAIEmbeddings
-            embeddings = OpenAIEmbeddings(
-                model=emb_cfg.model,
-                base_url=emb_cfg.base_url,
-                api_key=emb_cfg.api_key,
-            )
+            emb_cfg = self.config.embedding
+            if emb_cfg.type == "local":
+                try:
+                    embeddings = HuggingFaceEmbeddings(model_name=emb_cfg.model)
+                except OSError as e:
+                    raise RuntimeError(
+                        f"Failed to load local embedding model '{emb_cfg.model}' "
+                        f"(HF offline mode is enabled): {e}\n"
+                        f"Download it first with:\n"
+                        f"  python download_models.py --from-config\n"
+                        f"  # or: python download_models.py --embedding {emb_cfg.model}"
+                    ) from e
+            else:
+                from langchain_openai import OpenAIEmbeddings
+                embeddings = OpenAIEmbeddings(
+                    model=emb_cfg.model,
+                    base_url=emb_cfg.base_url,
+                    api_key=emb_cfg.api_key,
+                )
 
+        self.embeddings = embeddings
         vectorstore = Chroma(
             persist_directory=str(db_path),
             embedding_function=embeddings,
