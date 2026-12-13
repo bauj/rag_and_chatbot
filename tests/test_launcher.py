@@ -496,3 +496,131 @@ def test_run_chat_terminal_calls_run_interactive(monkeypatch, tmp_path):
     )
     run_chat([corpus], LauncherProfile(), tmp_path / "hf", interface="terminal")
     assert called == {"bot": fake_bot, "agentic": fake_agentic, "run_interactive": True}
+
+
+# ---------------------------------------------------------------------------
+# ui.py & CLI navigation / shortcuts
+# ---------------------------------------------------------------------------
+
+
+def test_theme_color_auto_disable_and_logo(monkeypatch):
+    import io
+    from launcher.ui import RAGLIB_LOGO, Theme, should_use_color
+
+    class FakeTTY(io.StringIO):
+        def isatty(self):
+            return True
+
+    class FakeNonTTY(io.StringIO):
+        def isatty(self):
+            return False
+
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    monkeypatch.setenv("TERM", "xterm-256color")
+    assert should_use_color(FakeTTY()) is True
+    assert should_use_color(FakeNonTTY()) is False
+
+    monkeypatch.setenv("NO_COLOR", "1")
+    assert should_use_color(FakeTTY()) is False
+
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    monkeypatch.setenv("TERM", "dumb")
+    assert should_use_color(FakeTTY()) is False
+
+    plain = Theme(use_color=False)
+    assert "\033[" not in plain.banner()
+    assert RAGLIB_LOGO in plain.banner()
+    assert "\033[" not in plain.section("Test")
+    assert plain.badge("cached", style="ok") == "[cached]"
+
+    colored = Theme(use_color=True)
+    assert "\033[" in colored.banner()
+    assert RAGLIB_LOGO in colored.banner()
+    assert "\033[" in colored.badge("cached", style="ok")
+
+
+def test_cli_startup_banner_and_status_summary(tmp_path, monkeypatch):
+    from launcher.ui import RAGLIB_LOGO
+
+    prof_path = tmp_path / "profile.json"
+    monkeypatch.setenv("RAG_LAUNCHER_PROFILE", str(prof_path))
+    monkeypatch.setenv("HF_HOME", str(tmp_path / "hf"))
+
+    prof = LauncherProfile(
+        llm=LLMSettings(base_url="http://localhost:11434/v1", model="gemma4:31b"),
+        default_dbs_dir=str(tmp_path / "dbs"),
+    )
+    save_profile(prof, prof_path)
+
+    lines = []
+    rc = cli_main(input_fn=lambda _: "q", print_fn=lines.append)
+    assert rc == 0
+    output = "\n".join(lines)
+    assert RAGLIB_LOGO in output
+    assert "gemma4:31b @ http://localhost:11434/v1" in output
+    assert str(tmp_path / "hf") in output
+    assert str(tmp_path / "dbs") in output
+
+
+def test_cli_back_and_ctrl_c_cancel_return_to_main_menu_without_mutating_profile(tmp_path, monkeypatch):
+    prof_path = tmp_path / "profile.json"
+    monkeypatch.setenv("RAG_LAUNCHER_PROFILE", str(prof_path))
+
+    initial = LauncherProfile(
+        llm=LLMSettings(base_url="http://keep-me/v1", model="keep-model")
+    )
+    save_profile(initial, prof_path)
+
+    # 1) Enter settings ("5"), type a new base_url, then cancel with ":b" on model prompt.
+    # 2) Enter chat ("1"), raise KeyboardInterrupt (Ctrl+C) on ChromaDB path prompt.
+    # 3) Quit cleanly ("q").
+    events = iter([
+        "5",
+        "http://should-not-save/v1",
+        ":b",
+        "1",
+        KeyboardInterrupt(),
+        "q",
+    ])
+
+    def fake_input(_prompt: str) -> str:
+        ev = next(events)
+        if isinstance(ev, BaseException):
+            raise ev
+        return ev
+
+    lines = []
+    rc = cli_main(input_fn=fake_input, secret_fn=lambda _: "", print_fn=lines.append)
+    assert rc == 0
+    output = "\n".join(lines)
+    assert output.count("Cancelled — returning to main menu.") == 2
+
+    reloaded = load_profile(prof_path)
+    assert reloaded.llm.base_url == "http://keep-me/v1"
+    assert reloaded.llm.model == "keep-model"
+
+
+def test_ensure_models_available_cancels_on_b_and_ctrl_c(tmp_path):
+    prof = LauncherProfile(hf_cache_dir=str(tmp_path / "hf"))
+
+    res_b = ensure_models_available(
+        [("embedding", "org/missing")],
+        prof,
+        input_fn=lambda _: "b",
+        print_fn=lambda _: None,
+        find_missing_fn=lambda req, _hf: list(req),
+    )
+    assert res_b is None
+
+    def raise_ctrl_c(_prompt: str) -> str:
+        raise KeyboardInterrupt()
+
+    res_ctrl_c = ensure_models_available(
+        [("embedding", "org/missing")],
+        prof,
+        input_fn=raise_ctrl_c,
+        print_fn=lambda _: None,
+        find_missing_fn=lambda req, _hf: list(req),
+    )
+    assert res_ctrl_c is None
+
