@@ -13,6 +13,7 @@ from typing import Callable, List, Optional, Sequence, Tuple
 
 from download_models import normalize_repo_id
 from .profile import LauncherProfile, is_running_in_container, save_profile
+from .ui import BACK_TOKENS, MENU_BACK_TOKENS, Theme
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -184,12 +185,14 @@ def ensure_models_available(
     save_fn: Callable[[LauncherProfile], Path] = save_profile,
     download_fn: Callable[..., int] = download_models_subprocess,
     find_missing_fn: Callable[[Sequence[Tuple[str, str]], Path], List[Tuple[str, str]]] = find_missing_models,
+    theme: Optional[Theme] = None,
 ) -> Optional[Path]:
     """Ensure all `required_models` are cached locally, prompting if any are missing.
 
     Returns the resolved `hf_home` Path once all models are available (and sets
     `os.environ["HF_HOME"]`), or `None` if the user cancels.
     """
+    ui = theme if theme is not None else Theme(use_color=False if print_fn is not print else None)
     cur_session = session_hf_home
     while True:
         hf_home = resolve_hf_home(profile, session_hf_home=cur_session)
@@ -197,16 +200,20 @@ def ensure_models_available(
         if not missing:
             return apply_hf_home(hf_home)
 
-        print_fn(f"\nMissing local Hugging Face model(s) in HF_HOME={hf_home}:")
+        print_fn(f"\n{ui.warn('Missing local Hugging Face model(s)')} in HF_HOME={hf_home}:")
         for role, repo_id in missing:
-            print_fn(f"  - [{role}] {repo_id}")
+            print_fn(f"  - {ui.badge(role, style='warn')} {repo_id}")
 
         print_fn("\nChoose an option:")
-        print_fn(f"  [1] Download missing model(s) now into {hf_home}")
-        print_fn("  [2] Specify an existing local Hugging Face cache directory (HF_HOME)")
-        print_fn("  [3] Cancel / return to menu")
+        print_fn(f"  {ui.key('1')} Download missing model(s) now into {hf_home}")
+        print_fn(f"  {ui.key('2')} Specify an existing local Hugging Face cache directory (HF_HOME)")
+        print_fn(f"  {ui.key('b')} Cancel / return to menu")
 
-        choice = input_fn("Select [1-3]: ").strip().lower()
+        try:
+            choice = input_fn("Select [1-2, b]: ").strip().lower()
+        except (KeyboardInterrupt, EOFError):
+            return None
+
         if choice == "1":
             rc = download_fn(
                 missing,
@@ -214,21 +221,24 @@ def ensure_models_available(
                 llm_ssl_cert_file=profile.llm.ssl_cert_file,
             )
             if rc != 0:
-                print_fn(f"Download failed (exit code {rc}).")
+                print_fn(ui.err(f"Download failed (exit code {rc})."))
         elif choice == "2":
-            raw_dir = input_fn("Path to existing HF_HOME directory: ").strip()
-            if not raw_dir:
+            try:
+                raw_dir = input_fn("Path to existing HF_HOME directory: ").strip()
+            except (KeyboardInterrupt, EOFError):
+                return None
+            if not raw_dir or raw_dir.lower() in BACK_TOKENS:
                 continue
             candidate = normalize_hf_home_dir(Path(raw_dir))
             if not candidate.is_dir():
-                print_fn(f"Directory does not exist: {candidate}")
+                print_fn(ui.warn(f"Directory does not exist: {candidate}"))
                 continue
             cur_session = str(candidate)
             apply_hf_home(candidate)
             profile.hf_cache_dir = str(candidate)
             save_fn(profile)
-            print_fn(f"Updated HF_HOME to {candidate}. Re-checking cache...")
-        elif choice in ("3", "q", "cancel"):
+            print_fn(ui.ok(f"Updated HF_HOME to {candidate}. Re-checking cache..."))
+        elif choice in ("3", "q") or choice in MENU_BACK_TOKENS:
             return None
         else:
-            print_fn("Invalid choice. Please enter 1, 2, or 3.")
+            print_fn(ui.warn("Invalid choice. Please enter 1, 2, or b."))
