@@ -756,3 +756,59 @@ See [requirements.txt](requirements.txt) for exact versions.
 - You don't want to maintain a ChromaDB (lighter setup for quick experiments)
 - RAG retrieval returns irrelevant chunks (e.g. poor embedding alignment with your docs)
 - You're comfortable with less predictable latency/cost than RAG's fixed shape
+
+## FAQ
+
+### What does this repository do?
+It turns any HTML technical documentation (user guides, API references, help sites) into an interactive Q&A chatbot with source citations. You index your HTML once into a local ChromaDB database, then query it through a Gradio web UI or terminal UI using any OpenAI-compatible LLM (local Ollama, OpenAI, Mistral, corporate endpoints, etc.).
+
+### How do I quick-start?
+Install dependencies in a virtual environment and run `python launch.py` (see [Quick Start](#quick-start)):
+```bash
+python3 -m venv venv && source venv/bin/activate
+pip install -r requirements.txt
+python launch.py
+```
+From the menu, set your LLM endpoint under **Settings**, download models under **Models**, extract your HTML folder under **Extract**, and start chatting under **Chat**. You can also run the same launcher in a container via `./run-container.sh` (Linux) or `.\run-container.ps1` (Windows).
+
+### What documentation formats are supported?
+Any HTML documentation (`.html` / `.htm`), with built-in structure-aware parsing for **Sphinx**, **Doxygen** (including per-symbol API chunking), and **MadCap Flare**, plus a generic HTML fallback.
+
+### Which LLMs can I use?
+Any OpenAI-compatible `/v1` API — local models via **Ollama** (`http://localhost:11434/v1`), vLLM, llama.cpp, LiteLLM, or hosted APIs like OpenAI and Mistral.
+
+### What is the difference between RAG and Agentic mode?
+- **RAG mode (default):** Fast, single-shot retrieval (vector search + BM25 + reranking) followed by one LLM call. Best for factual lookups and lowest latency.
+- **Agentic mode:** The LLM actively searches sections and reads full pages across multiple steps. Best for complex or multi-hop questions that span several pages.
+
+### Where is the `config.json` used by the chatbot?
+It depends on how you launch it:
+- **Direct CLI (`chatbot/chatbot.py`):** Reads `chatbot/config.json` by default (gitignored; copy from `chatbot/config.example.json`), or any file passed with `--config <path>`.
+- **Interactive launcher (`launch.py`):** Does **not** read `chatbot/config.json`. It builds the chatbot config dynamically from your saved launcher profile and selected ChromaDB(s). The profile is stored at:
+  - Native host: `~/.config/rag_and_chatbot/profile.json`
+  - Inside container: `/data/profile.json`
+  - Custom override: `$RAG_LAUNCHER_PROFILE`
+
+### Do I need Docker or Podman to use `launch.py`?
+No. `launch.py` runs natively in a standard Python virtual environment (`pip install -r requirements.txt && python launch.py`) on Linux, macOS, and Windows. The container wrappers (`run-container.sh` / `run-container.ps1`) are optional.
+
+### Do I need to keep the original HTML documentation after extraction?
+No. The generated `chromadb/` directory is self-contained and powers RAG, BM25, and Agentic modes on its own. Mounting or keeping the raw HTML folder is optional — it only enables clickable `/local-docs/<corpus>/` links in the Gradio web UI. Without it, sources still display with collapsible text excerpts from ChromaDB.
+
+### Can I run completely offline or reuse an existing Hugging Face cache?
+Yes. The chatbot sets `HF_HUB_OFFLINE=1` at runtime so it never downloads weights during a query. Pre-download models once using `python download_models.py --profile recommended` (or via `launch.py` → **Models**), and point `HF_HOME` (or `--hf-cache` / `-HfCache` in containers) to your existing cache directory.
+
+### Why did the chatbot refuse to start with an embedding mismatch error?
+A ChromaDB must be queried with the exact same embedding model that was used to extract it. `launch.py` reads the recorded `embedding_model` from ChromaDB metadata automatically; if you use `chatbot/config.json` directly, make sure `embedding.model` matches `extraction/config.json`.
+
+### How do I reach a local LLM (e.g. Ollama) from inside the container?
+- **Linux (`run-container.sh`):** Runs with `--network=host`, so `http://localhost:11434/v1` reaches your host LLM directly.
+- **Windows (`run-container.ps1`):** Use `http://host.docker.internal:11434/v1` (Docker Desktop) or `http://host.containers.internal:11434/v1` (Podman Desktop).
+
+### How do I use a custom / corporate TLS CA certificate for my LLM endpoint?
+Configure **LLM SSL cert file** in `launch.py` → **Settings** (or set `llm.ssl_cert_file` in `chatbot/config.json`, or pass `--cert` / `-Cert` to the container wrapper). The launcher isolates this certificate to LLM/judge API calls so it never breaks public HTTPS downloads from Hugging Face.
+
+### Which embedding and reranker profile should I choose?
+- **`recommended` (default):** `ibm-granite/granite-embedding-97m-multilingual-r2` + `answerdotai/answerai-colbert-small-v1` — 200+ languages, 32K context (no truncation), and fast CPU reranking.
+- **`english-fast`:** `sentence-transformers/all-MiniLM-L6-v2` + `answerdotai/answerai-colbert-small-v1` — smallest download (~220 MB) and fastest CPU indexing for English corpora.
+- **`multilingual`:** Granite R2 + `VAGOsolutions/SauerkrautLM-Multi-ModernColBERT` — full multilingual reranking (slower on CPU; best with GPU or non-English queries).
