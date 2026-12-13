@@ -166,3 +166,72 @@ def test_run_evaluation_defaults_to_all_metrics(monkeypatch):
     result = ev.run_evaluation("q", {"answer": "a", "documents": []}, "ref")
 
     assert set(result.keys()) == {"correctness", "relevance", "groundedness", "retrieval_relevance"}
+
+
+def test_build_arg_parser_accepts_override_flags():
+    import evaluator.base.evaluator as ev
+
+    args = ev.build_arg_parser().parse_args([
+        "--config", "/tmp/eval_cfg.json",
+        "--chatbot-config", "/tmp/bot_cfg.json",
+        "--dataset", "/tmp/ds.json",
+        "--output", "/tmp/out.json",
+        "--limit", "3",
+        "--workers", "2",
+        "--timeout", "120",
+    ])
+    assert args.config == "/tmp/eval_cfg.json"
+    assert args.chatbot_config == "/tmp/bot_cfg.json"
+    assert args.dataset == "/tmp/ds.json"
+    assert args.output == "/tmp/out.json"
+    assert args.limit == 3
+    assert args.workers == 2
+    assert args.timeout == 120
+
+
+def test_apply_evaluator_config_and_custom_paths(tmp_path, monkeypatch):
+    import evaluator.base.evaluator as ev
+
+    # Preserve module globals so other tests aren't affected
+    saved = {
+        k: getattr(ev, k)
+        for k in (
+            "evaluator_config", "llm_config", "LLM_API_URL", "LLM_MODEL",
+            "LLM_API_KEY", "SSL_CERTIF", "CHATBOT_DIR", "EXTRACTION_DIR",
+            "evaluator_options", "AGENTIC_MODE", "EVAL_MODE",
+            "EVAL_METRICS_FOR_MODE", "grader_llm",
+        )
+    }
+    try:
+        for env_var in ("MISTRAL_API_URL", "MISTRAL_MODEL", "MISTRAL_API_KEY", "SSL_CERTIF", "CHATBOT_DIR"):
+            monkeypatch.delenv(env_var, raising=False)
+
+        cfg_path = tmp_path / "custom_eval.json"
+        cfg_path.write_text(json.dumps({
+            "chatbot_path": "/tmp/custom_chatbot",
+            "llm": {
+                "base_url": "http://judge.local/v1",
+                "model": "judge-model",
+                "api_key": "judge-key",
+                "ssl_cert_file": "/tmp/custom.crt",
+            },
+            "evaluator_options": {"mode": "agentic"},
+        }))
+
+        ev._apply_evaluator_config(cfg_path)
+        assert ev.LLM_API_URL == "http://judge.local/v1"
+        assert ev.LLM_MODEL == "judge-model"
+        assert ev.LLM_API_KEY == "judge-key"
+        assert ev.SSL_CERTIF == "/tmp/custom.crt"
+        assert ev.CHATBOT_DIR == "/tmp/custom_chatbot"
+        assert ev.EVAL_MODE == "agentic"
+        assert ev.grader_llm.api_url == "http://judge.local/v1"
+        assert ev.grader_llm.model == "judge-model"
+
+        ds_path = tmp_path / "custom_ds.json"
+        ds_path.write_text(json.dumps([{"inputs": {"question": "Q?"}, "outputs": {"answer": "A."}}]))
+        loaded = ev._load_examples(ds_path)
+        assert loaded == [{"inputs": {"question": "Q?"}, "outputs": {"answer": "A."}}]
+    finally:
+        for k, v in saved.items():
+            setattr(ev, k, v)

@@ -292,7 +292,38 @@ _inprocess_chatbot = None
 _inprocess_agentic_chatbot = None
 
 
-def _init_inprocess_chatbot() -> None:
+def _apply_evaluator_config(config_path: Optional[Path] = None) -> None:
+    """Reload module-level evaluator settings and grader_llm from `config_path`."""
+    global evaluator_config, llm_config, LLM_API_URL, LLM_MODEL, LLM_API_KEY, SSL_CERTIF
+    global CHATBOT_DIR, EXTRACTION_DIR, evaluator_options, AGENTIC_MODE, EVAL_MODE
+    global EVAL_METRICS_FOR_MODE, grader_llm
+
+    evaluator_config = load_evaluator_config(config_path)
+    llm_config = evaluator_config.get("llm", {})
+
+    LLM_API_URL = os.getenv("MISTRAL_API_URL", llm_config.get("base_url"))
+    LLM_MODEL = os.getenv("MISTRAL_MODEL", llm_config.get("model"))
+    LLM_API_KEY = os.getenv("MISTRAL_API_KEY", llm_config.get("api_key"))
+    SSL_CERTIF = os.getenv("SSL_CERTIF", llm_config.get("ssl_cert_file"))
+
+    CHATBOT_DIR = os.getenv("CHATBOT_DIR", evaluator_config.get("chatbot_path"))
+    EXTRACTION_DIR = os.getenv("EXTRACTION_DIR", evaluator_config.get("extraction_path", "../../extraction"))
+
+    evaluator_options = evaluator_config.get("evaluator_options", {})
+    AGENTIC_MODE = bool(evaluator_options.get("agentic_mode", False))
+    EVAL_MODE = evaluator_options.get("mode") or ("agentic" if AGENTIC_MODE else "rag")
+    EVAL_METRICS_FOR_MODE = ["correctness", "relevance"] if EVAL_MODE == "no-rag" else None
+
+    if "grader_llm" in globals():
+        grader_llm = MistralLLM(
+            api_url=LLM_API_URL,
+            model=LLM_MODEL,
+            api_key=LLM_API_KEY,
+            temperature=0,
+        ).with_structured_output(Grade)
+
+
+def _init_inprocess_chatbot(chatbot_config_path: Optional[str] = None) -> None:
     """Load the chatbot core once for the whole evaluation run instead of once
     per question (main()'s dataset loop only — benchmark.py/optimizer.py still
     use _call_chatbot's subprocess path since they vary config per trial).
@@ -308,8 +339,11 @@ def _init_inprocess_chatbot() -> None:
     sys.path.insert(0, CHATBOT_DIR)
     from core import ChatbotConfig, DocumentationChatbot
 
-    config_path = os.path.join(CHATBOT_DIR, "config.json")
-    config = ChatbotConfig.load(config_path if os.path.exists(config_path) else None)
+    if chatbot_config_path:
+        config = ChatbotConfig.load(str(chatbot_config_path))
+    else:
+        config_path = os.path.join(CHATBOT_DIR, "config.json")
+        config = ChatbotConfig.load(config_path if os.path.exists(config_path) else None)
 
     # no-rag mode never touches the reranker. agentic mode DOES now — its
     # section-level search reranks candidates and rebuilds sections via the
@@ -782,8 +816,9 @@ def retrieval_relevance(inputs: dict, outputs: dict) -> dict:
 # Load the examples for the dataset from JSON file
 dataset_file = Path(__file__).resolve().parent / "dataset.json"
 
-def _load_examples():
-    with open(dataset_file, "r", encoding="utf-8") as f:
+def _load_examples(path: Optional[Path] = None):
+    target = Path(path) if path is not None else dataset_file
+    with open(target, "r", encoding="utf-8") as f:
         return json.load(f)
 
 def _sanitize_eval_result(ev):
@@ -821,14 +856,25 @@ def _print_example_result(display_index: int, result: dict) -> None:
         print(f"  {metric.replace('_', ' ').title()}: {eval_result.get('score', 0):.1f}")
     print("-" * 80)
 
-def main(num_workers: int = 1, limit_questions: int = None, timeout_seconds: int = None):
+def main(
+    num_workers: int = 1,
+    limit_questions: int = None,
+    timeout_seconds: int = None,
+    *,
+    config_path: Optional[str] = None,
+    chatbot_config_path: Optional[str] = None,
+    dataset_path: Optional[str] = None,
+    output_path: Optional[str] = None,
+):
+    if config_path is not None:
+        _apply_evaluator_config(Path(config_path))
     _validate_config()
-    _init_inprocess_chatbot()
+    _init_inprocess_chatbot(chatbot_config_path=chatbot_config_path)
 
     print("Testing Chatbot...")
     print("=" * 80)
 
-    examples = _load_examples()
+    examples = _load_examples(Path(dataset_path) if dataset_path else None)
     if limit_questions is not None:
         examples = examples[:limit_questions]
     total = len(examples)
@@ -948,7 +994,8 @@ def main(num_workers: int = 1, limit_questions: int = None, timeout_seconds: int
             summary["average_total_tokens"] = sum(token_totals) / len(token_totals)
 
     # Save results, with the summary first so it's readable at the top of the file
-    results_file = "evaluation_results.json"
+    results_file = Path(output_path) if output_path else Path("evaluation_results.json")
+    results_file.parent.mkdir(parents=True, exist_ok=True)
     with open(results_file, "w", encoding="utf-8") as rf:
         json.dump({"summary": summary, "results": results}, rf, ensure_ascii=False, indent=2)
 
@@ -974,19 +1021,40 @@ def main(num_workers: int = 1, limit_questions: int = None, timeout_seconds: int
             print(f"Average Total Tokens: {summary['average_total_tokens']:.0f}")
         print(f"\nOverall Average:     {summary['overall_average']:.1f}/10")
 
-if __name__ == "__main__":
+def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Evaluate chatbot responses")
+    parser.add_argument("--config", type=str, default=None,
+                        help="Path to evaluator config JSON (default: evaluator/base/config.json)")
+    parser.add_argument("--chatbot-config", type=str, default=None,
+                        help="Path to chatbot config JSON (default: <chatbot_path>/config.json)")
+    parser.add_argument("--dataset", type=str, default=None,
+                        help="Path to Q/A dataset JSON (default: evaluator/base/dataset.json)")
+    parser.add_argument("--output", type=str, default=None,
+                        help="Path to output results JSON (default: evaluation_results.json)")
     parser.add_argument("--limit", type=int, default=None,
                         help="Limit number of questions to test")
     parser.add_argument("--workers", type=int, default=1,
                         help="Number of worker threads for parallel evaluation (use -1 for all CPUs)")
     parser.add_argument("--timeout", type=int, default=None,
                         help="Timeout in seconds for chatbot requests (default: no timeout)")
+    return parser
+
+
+if __name__ == "__main__":
+    parser = build_arg_parser()
     args = parser.parse_args()
     workers = args.workers
     if workers == -1:
         workers = os.cpu_count() or 1
     elif workers < -1:
         parser.error("--workers must be -1 or a positive integer")
-    main(workers, args.limit, args.timeout)
+    main(
+        workers,
+        args.limit,
+        args.timeout,
+        config_path=args.config,
+        chatbot_config_path=args.chatbot_config,
+        dataset_path=args.dataset,
+        output_path=args.output,
+    )
     print("=" * 80)
