@@ -114,10 +114,6 @@ The container image is corpus-agnostic (`python:3.11-slim` + CPU-only PyTorch; n
   --hf-cache /path/to/hf_cache \
   --port 7860
 ```
-- Auto-detects `podman` or `docker` (override with `CONTAINER_ENGINE=docker|podman`).
-- Uses `--network=host` so `http://localhost:11434/v1` reaches a local host LLM directly and Gradio is exposed on `http://localhost:<port>`.
-- On SELinux Enforcing hosts, uses `--security-opt label=disable` by default so shared host directories (`--hf-cache`, `--docs`) are never relabeled (set `SELINUX_RELABEL=1` to opt into `:Z`).
-- Pass `--cert /path/to/ca.crt` for custom LLM/judge TLS CAs (never applied to Hugging Face downloads) and `--build` to force an image rebuild.
 
 **Windows PowerShell ([run-container.ps1](run-container.ps1)):**
 ```powershell
@@ -131,10 +127,26 @@ The container image is corpus-agnostic (`python:3.11-slim` + CPU-only PyTorch; n
   -HfCache C:\hf_cache `
   -Port 7860
 ```
-- Publishes `-p <port>:<port>` so Gradio is accessible at `http://localhost:<port>`.
-- To reach an LLM server running on the Windows host (e.g. Ollama), use:
-  - Docker Desktop: `http://host.docker.internal:11434/v1`
-  - Podman Desktop: `http://host.containers.internal:11434/v1`
+
+**Wrapper options:**
+
+| Linux (`run-container.sh`) | Windows (`run-container.ps1`) | Description |
+|---|---|---|
+| `--dbs <[name=]dir>` | `-Dbs <[name=]dir,...>` | Host ChromaDB directory (repeatable on Linux, comma-separated on Windows). A single path mounts at `/data/dbs` (default: `<data>/dbs`); multiple paths or `name=dir` mount at `/data/dbs/<name>`. |
+| `--docs <[name=]dir>` | `-Docs <[name=]dir,...>` | Host HTML documentation directory (repeatable / comma-separated). A single path mounts at `/data/docs` (default: `<data>/docs`); multiple paths or `name=dir` mount at `/data/docs/<name>`. |
+| `--hf-cache <dir>` | `-HfCache <dir>` | Host Hugging Face model cache mounted at `/data/hf_cache` (default: `$HF_HOME` or `~/.cache/huggingface`). |
+| `--data <dir>` | `-Data <dir>` | Host data directory mounted at `/data`, where `profile.json` and default outputs are stored (default: `./data`). |
+| `--port <port>` | `-Port <port>` | Gradio Web UI port (default: `7860`, or `$GRADIO_SERVER_PORT`). |
+| `--cert <file>` | `-Cert <file>` | Optional custom CA bundle file for LLM/judge TLS (mounted read-only; never applied to Hugging Face downloads). |
+| `--build` | `-Build` | Force rebuilding the container image before running (otherwise built automatically if missing). |
+| `--image <name>` | `-Image <name>` | Container image tag (default: `rag-and-chatbot:latest`, or `$RAG_IMAGE_NAME`). |
+| `-h`, `--help` | `-Help` | Show usage help. |
+
+**Environment variables & platform notes:**
+- `CONTAINER_ENGINE=podman|docker` — override engine auto-detection.
+- `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` — forwarded into the container if set (override saved profile values for that session).
+- **Linux:** runs with `--network=host` so `http://localhost:11434/v1` reaches a local host LLM directly. On SELinux Enforcing hosts, uses `--security-opt label=disable` by default so shared host directories (`--hf-cache`, `--docs`) are never relabeled (set `SELINUX_RELABEL=1` to opt into `:Z`).
+- **Windows:** publishes `-p <port>:<port>` so Gradio is reachable at `http://localhost:<port>`. To reach an LLM server running on the Windows host (e.g. Ollama), use `http://host.docker.internal:11434/v1` (Docker Desktop) or `http://host.containers.internal:11434/v1` (Podman Desktop).
 
 ---
 
