@@ -5,12 +5,13 @@ A chatbot for any project with HTML documentation (Sphinx, Doxygen). Point it at
 ## Overview
 
 **Workflow:**
-1. **Extract** — parse your HTML docs into a ChromaDB vector database (and a page index for agentic mode)
-2. **Chat** — query the docs through a terminal or web interface, in RAG or Agentic mode
+1. **Extract** — parse your HTML docs into a self-contained ChromaDB store (used by both RAG and Agentic modes)
+2. **Chat** — query one or multiple corpora through a terminal or Gradio web interface, in RAG or Agentic mode
 
 **Key Features:**
-- Works with any HTML documentation (Sphinx, Doxygen, or custom)
-- Multi-module support — query across multiple doc sets simultaneously
+- Works with any HTML documentation (Sphinx, Doxygen, MadCap Flare, or custom)
+- Multi-corpus & multi-module support — switch between multiple ChromaDB corpora in the Gradio UI (sharing cached embedding/reranker models in RAM) and filter by module/doc type
+- Optional local HTML docs serving (`/local-docs/<corpus>/`) for clickable source links, with collapsible source excerpts when serving from ChromaDB alone, plus LaTeX math rendering
 - Two chatbot modes: **RAG** (vector retrieval + reranking) and **Agentic** (deepagents harness, multi-hop page browsing)
 - Token-aware chunking (prevents embedding truncation)
 - Reranking for better result ranking — late-interaction/ColBERT-style (`answerdotai/answerai-colbert-small-v1`, default, lower latency) or cross-encoder (`BAAI/bge-reranker-v2-m3`)
@@ -19,13 +20,20 @@ A chatbot for any project with HTML documentation (Sphinx, Doxygen). Point it at
 - Quality scoring (filters low-value content)
 - Code block extraction (enables code-aware retrieval, preserved as Markdown)
 - Per-symbol Doxygen chunking (one chunk per documented class/method, not just per section)
-- Dual interfaces (terminal + Gradio web)
+- Unified interactive launcher (`launch.py`) + container packaging (Podman / Docker on Linux & Windows)
 - Configurable LLM and embedding endpoints (local or remote)
 
 ## Architecture
 
 ```
 rag_and_chatbot/
+├── launch.py                # Unified interactive CLI launcher (Chat, Extract, Evaluate, Models, Settings)
+├── launcher/                # Launcher internals (profile, corpus discovery, HF cache, runner, CLI)
+├── download_models.py       # Selective Hugging Face model downloader (--from-config / --profile)
+├── Dockerfile               # Corpus-agnostic Linux CPU container image (ENTRYPOINT: launch.py)
+├── run-container.sh         # Linux / WSL2 Podman & Docker wrapper
+├── run-container.ps1        # Windows PowerShell Podman & Docker wrapper
+│
 ├── extraction/              # Documentation processing pipeline
 │   ├── process_docs.py      # Main extractor (ChromaDB)
 │   ├── html_parser.py       # Shared HTML parsing utilities
@@ -35,13 +43,15 @@ rag_and_chatbot/
 ├── chatbot/                 # Chatbot (RAG and Agentic modes)
 │   ├── core/
 │   │   ├── config.py        # Configuration (ChatbotConfig, AgenticConfig, ...)
+│   │   ├── corpus_loader.py # Paginated ChromaDB row loader & page/section reconstruction
+│   │   ├── corpus_manager.py# Lazy multi-corpus manager with shared embedding & reranker caches
 │   │   ├── rag_chatbot.py   # RAG mode (DocumentationChatbot) — BM25 + HyDE live here too
 │   │   ├── bm25_index.py    # BM25 keyword index + Reciprocal Rank Fusion
 │   │   └── agentic_chatbot.py       # Agentic mode (AgenticChatbot) — deepagents harness
 │   ├── ui/
 │   │   ├── terminal.py      # CLI interface
-│   │   └── web.py           # Gradio web UI
-│   ├── chatbot.py           # Unified entry point
+│   │   └── web.py           # Multi-corpus Gradio web UI + local HTML docs serving
+│   ├── chatbot.py           # Direct CLI/web entry point
 │   └── config.example.json
 │
 ├── evaluator/               # Benchmark & evaluation suite
@@ -65,19 +75,74 @@ rag_and_chatbot/
 
 ## Quick Start
 
-### 1. Installation
+You can run the stack either **locally with Python** (no Docker/Podman needed) or **in a container** (Podman/Docker). Both launch the same interactive menu (`launch.py`) covering Chat, Extraction, Evaluation, local model downloads, and persistent settings.
+
+### Option A — Local Python (Recommended without Docker/Podman)
 
 ```bash
 git clone <repository-url>
 cd rag_and_chatbot
 
-python -m venv venv
-source venv/bin/activate  # Windows: venv\Scripts\activate
+python3 -m venv venv
+source venv/bin/activate            # Linux / macOS
+# Windows (PowerShell): .\venv\Scripts\Activate.ps1
+# Windows (CMD):        venv\Scripts\activate.bat
 
 pip install -r requirements.txt
+python launch.py
 ```
 
-### 2. Download Local Models
+Inside `launch.py`, configure your LLM endpoint once under **Settings** (saved to `~/.config/rag_and_chatbot/profile.json`), download local models under **Models** (or point `HF_HOME` to an existing cache), extract HTML docs, and launch the multi-corpus Gradio Web UI or Terminal UI.
+
+### Option B — Containerized (Podman or Docker)
+
+The container image is corpus-agnostic (`python:3.11-slim` + CPU-only PyTorch; no corpora, configs, or weights baked in). Settings persist on the host in `<data>/profile.json`.
+
+> **No Docker or Podman installed?** Both wrapper scripts exit with an error if neither `podman` nor `docker` is found in `PATH` — use **Option A (`python launch.py`)** above instead.
+
+**Linux / WSL2 ([run-container.sh](run-container.sh)):**
+```bash
+# Minimal (builds image on first run, uses ./data and ~/.cache/huggingface)
+./run-container.sh
+
+# Pointing at existing host ChromaDBs, HTML docs, and HF cache
+# Both --dbs and --docs are repeatable and support optional name=dir aliases:
+./run-container.sh \
+  --dbs project_a=/path/to/project_a_extracted \
+  --dbs project_b=/path/to/project_b_extracted \
+  --docs project_a=/path/to/project_a_html \
+  --hf-cache /path/to/hf_cache \
+  --port 7860
+```
+- Auto-detects `podman` or `docker` (override with `CONTAINER_ENGINE=docker|podman`).
+- Uses `--network=host` so `http://localhost:11434/v1` reaches a local host LLM directly and Gradio is exposed on `http://localhost:<port>`.
+- On SELinux Enforcing hosts, uses `--security-opt label=disable` by default so shared host directories (`--hf-cache`, `--docs`) are never relabeled (set `SELINUX_RELABEL=1` to opt into `:Z`).
+- Pass `--cert /path/to/ca.crt` for custom LLM/judge TLS CAs (never applied to Hugging Face downloads) and `--build` to force an image rebuild.
+
+**Windows PowerShell ([run-container.ps1](run-container.ps1)):**
+```powershell
+# Minimal (builds image on first run, uses .\data and ~\.cache\huggingface)
+.\run-container.ps1
+
+# Multiple corpora / docs (comma-separated, optional name=dir aliases)
+.\run-container.ps1 `
+  -Dbs project_a=C:\dbs\project_a, project_b=C:\dbs\project_b `
+  -Docs project_a=C:\docs\project_a `
+  -HfCache C:\hf_cache `
+  -Port 7860
+```
+- Publishes `-p <port>:<port>` so Gradio is accessible at `http://localhost:<port>`.
+- To reach an LLM server running on the Windows host (e.g. Ollama), use:
+  - Docker Desktop: `http://host.docker.internal:11434/v1`
+  - Podman Desktop: `http://host.containers.internal:11434/v1`
+
+---
+
+## Manual / Advanced CLI Workflow
+
+If you prefer driving individual scripts directly (e.g. for automation, scripting, or custom configs) instead of `launch.py`:
+
+### 1. Download Local Models
 
 If you are using local embeddings or reranking, selectively download only the models you need to `~/.cache/huggingface/hub`:
 
@@ -103,7 +168,7 @@ python download_models.py --reranker answerdotai/answerai-colbert-small-v1
 
 > **Offline use:** the chatbot runs with `HF_HUB_OFFLINE=1` by default, so models must be downloaded before first use. If a configured model is missing from cache, startup prints the exact `download_models.py` command to fetch it. Skip this step if you use API-based embeddings (`embedding.type: "api"`) and `reranker: null`.
 
-### 3. Extract Documentation
+### 2. Extract Documentation
 
 ```bash
 cd extraction
@@ -116,7 +181,7 @@ python process_docs.py --config config.json
 - `chromadb/` — self-contained ChromaDB vector, text, and metadata store (used by both RAG and Agentic modes)
 - `statistics.json` — extraction stats (pass `--export-jsonl` to also dump `{project_name}_docs.jsonl` for debugging)
 
-### 4. Configure the Chatbot
+### 3. Configure the Chatbot
 
 ```bash
 cd ../chatbot
@@ -124,7 +189,7 @@ cp config.example.json config.json
 # Edit config.json: set project_name, chromadb_path, llm endpoint
 ```
 
-### 5. Run the Chatbot
+### 4. Run the Chatbot
 
 ```bash
 # Interactive terminal (RAG mode, default)
