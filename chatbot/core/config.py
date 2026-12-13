@@ -70,6 +70,7 @@ class ChatbotConfig:
 
     project_name: str = "docs"
     chromadb_path: str = ""      # defaults to ../{project_name}_docs_extracted/chromadb
+    collection_name: Optional[str] = None  # defaults to {project_name}_documentation
 
     llm: LLMConfig = field(default_factory=LLMConfig)
     embedding: EmbeddingConfig = field(default_factory=EmbeddingConfig)
@@ -129,10 +130,8 @@ class ChatbotConfig:
             )
         if not self.chromadb_path:
             self.chromadb_path = f"../extraction/{self.project_name}_docs_extracted/chromadb"
-
-    @property
-    def collection_name(self) -> str:
-        return f"{self.project_name}_documentation"
+        if not self.collection_name:
+            self.collection_name = f"{self.project_name}_documentation"
 
     @classmethod
     def load(cls, config_file: Optional[str] = None) -> "ChatbotConfig":
@@ -159,7 +158,7 @@ class ChatbotConfig:
         data = {k: v for k, v in data.items() if not k.startswith("_")}
 
         # Known top-level keys (scalars + nested blocks)
-        scalar_keys = {"project_name", "chromadb_path", "k_standard", "k_deep_dive", "k_retrieve",
+        scalar_keys = {"project_name", "chromadb_path", "collection_name", "k_standard", "k_deep_dive", "k_retrieve",
                        "deep_dive_batch_size", "top_n_after_rerank", "expansion_char_budget", "temperature", "max_tokens",
                        "bm25_enabled", "title_boost_enabled", "hyde_enabled"}
         nested_keys = {"llm", "embedding", "reranker", "agentic"}
