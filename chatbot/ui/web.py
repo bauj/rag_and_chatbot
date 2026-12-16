@@ -6,7 +6,7 @@ Handles web UI, formatting, and Gradio-specific logic
 import os
 from pathlib import Path
 import re
-from typing import Dict, List, Optional
+from typing import Callable, Dict, List, Optional
 from urllib.parse import quote
 import gradio as gr
 
@@ -27,6 +27,7 @@ class WebUI:
         agentic_chatbot=None,
         corpus_manager=None,
         docs_dirs: Optional[Dict[str, str]] = None,
+        on_save_defaults: Optional[Callable[[dict], str]] = None,
     ):
         """
         Initialize web UI
@@ -37,10 +38,14 @@ class WebUI:
             corpus_manager: Optional CorpusManager for multi-corpus switching
             docs_dirs: Optional mapping of corpus_name -> local HTML docs directory
                        to serve statically at /local-docs/<corpus>/ for clickable links
+            on_save_defaults: Optional callback receiving a dict of current sidebar values
+                              and returning a status message (used by launch.py to persist
+                              defaults to profile.json)
         """
         self.chatbot = chatbot
         self.agentic_chatbot = agentic_chatbot
         self.corpus_manager = corpus_manager
+        self.on_save_defaults = on_save_defaults
         self._docs_dirs: Dict[str, Path] = {}
         if docs_dirs:
             for name, raw_dir in docs_dirs.items():
@@ -286,6 +291,40 @@ class WebUI:
         except Exception as e:
             return f"**Error:** {str(e)}"
 
+    def _handle_save_defaults(
+        self,
+        search_depth: int,
+        deep_dive: bool,
+        bm25_enabled: bool,
+        reranker_enabled: bool,
+        top_n: int,
+        hyde_enabled: bool,
+        response_style: str,
+        answer_length: int,
+        max_chars_per_page: int,
+        max_steps: int,
+    ) -> str:
+        """Persist current sidebar values via the injected `on_save_defaults` callback."""
+        if self.on_save_defaults is None:
+            return ""
+        style_cfg = ChatbotConfig.RESPONSE_STYLES.get(response_style, {})
+        payload = {
+            "search_depth": int(search_depth),
+            "deep_dive": bool(deep_dive),
+            "top_n": int(top_n),
+            "bm25_enabled": bool(bm25_enabled) if self.chatbot.bm25_index is not None else None,
+            "reranker_enabled": bool(reranker_enabled) if self.chatbot.reranker is not None else None,
+            "hyde_enabled": bool(hyde_enabled) if self.chatbot.hyde_llm is not None else None,
+            "temperature": style_cfg.get("temperature"),
+            "max_tokens": int(answer_length),
+            "max_chars_per_page": int(max_chars_per_page),
+            "max_steps": int(max_steps),
+        }
+        try:
+            return self.on_save_defaults(payload)
+        except Exception as e:
+            return f"**Error saving defaults:** {e}"
+
     def update_button_text(theme):
         return "Switch to Light Mode" if theme == "dark" else "Switch to Dark Mode"
 
@@ -453,9 +492,17 @@ class WebUI:
                             f"{name.split(' (')[0]}: temp={preset['temperature']}"
                             for name, preset in ChatbotConfig.RESPONSE_STYLES.items()
                         )
+                        initial_style = next(
+                            (
+                                name
+                                for name, preset in ChatbotConfig.RESPONSE_STYLES.items()
+                                if preset["temperature"] == cfg.temperature
+                            ),
+                            ChatbotConfig.CONFIG_DEFAULT_STYLE,
+                        )
                         response_style = gr.Dropdown(
                             choices=style_choices,
-                            value="Precise (Recommended)",
+                            value=initial_style,
                             label="Style",
                             info=f"{style_info} · {ChatbotConfig.CONFIG_DEFAULT_STYLE}: "
                                  f"temp={cfg.temperature} (from config.json)",
@@ -502,6 +549,13 @@ class WebUI:
                         label="Max answer length (tokens)",
                         info=f"Defaults to max_tokens ({cfg.max_tokens}) from config.json.",
                     )
+
+                    save_defaults_btn = None
+                    save_defaults_status = None
+                    if self.on_save_defaults is not None:
+                        gr.Markdown("---")
+                        save_defaults_btn = gr.Button("Save as defaults", size="sm")
+                        save_defaults_status = gr.Markdown("")
 
                 with gr.Column(scale=3):
                     chat_display = gr.Chatbot(
@@ -591,6 +645,24 @@ class WebUI:
                 inputs=[deep_dive],
                 outputs=[pipeline_col, deep_dive_notice, search_depth],
             )
+
+            if save_defaults_btn is not None and save_defaults_status is not None:
+                save_defaults_btn.click(
+                    fn=self._handle_save_defaults,
+                    inputs=[
+                        search_depth,
+                        deep_dive,
+                        bm25_enabled,
+                        reranker_enabled,
+                        top_n,
+                        hyde_enabled,
+                        response_style,
+                        answer_length,
+                        max_chars_per_page,
+                        max_steps,
+                    ],
+                    outputs=[save_defaults_status],
+                )
 
             js_toggle_light_dark = """
                 () => {

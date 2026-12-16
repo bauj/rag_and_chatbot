@@ -13,11 +13,17 @@ import re
 import subprocess
 import sys
 import tempfile
-from typing import List, Optional, Sequence, Tuple
+from typing import Callable, List, Optional, Sequence, Tuple
 
 from .corpus import CorpusInfo
 from .models import apply_hf_home
-from .profile import LLMSettings, LauncherProfile, effective_llm, is_running_in_container
+from .profile import (
+    LLMSettings,
+    LauncherProfile,
+    effective_llm,
+    is_running_in_container,
+    save_profile,
+)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -74,7 +80,21 @@ def build_chatbot_config_dict(
             "model": emb_model,
         },
         "reranker": reranker_dict,
-        "agentic": {},
+        "k_standard": profile.rag.k_standard,
+        "k_deep_dive": profile.rag.k_deep_dive,
+        "top_n_after_rerank": profile.rag.top_n_after_rerank,
+        "bm25_enabled": profile.rag.bm25_enabled,
+        "title_boost_enabled": profile.rag.title_boost_enabled,
+        "hyde_enabled": profile.rag.hyde_enabled,
+        "temperature": profile.rag.temperature,
+        "max_tokens": profile.rag.max_tokens,
+        "expansion_char_budget": profile.rag.expansion_char_budget,
+        "agentic": {
+            "max_steps": profile.agentic.max_steps,
+            "max_chars_per_page": profile.agentic.max_chars_per_page,
+            "section_top_n": profile.agentic.section_top_n,
+            "section_char_budget": profile.agentic.section_char_budget,
+        },
     }
 
 
@@ -156,6 +176,43 @@ def normalize_dataset_file(dataset_path: Path, tmp_dir: Path) -> Path:
     )
 
 
+def make_save_defaults_callback(
+    profile: LauncherProfile,
+    *,
+    save_fn: Callable[[LauncherProfile], Path] = save_profile,
+) -> Callable[[dict], str]:
+    """Return a Gradio callback that persists sidebar control values into `profile.json`."""
+
+    def _save(values: dict) -> str:
+        if values.get("search_depth") is not None:
+            depth = int(values["search_depth"])
+            if values.get("deep_dive"):
+                profile.rag.k_deep_dive = depth
+            else:
+                profile.rag.k_standard = depth
+        if values.get("top_n") is not None:
+            profile.rag.top_n_after_rerank = int(values["top_n"])
+        if values.get("bm25_enabled") is not None:
+            profile.rag.bm25_enabled = bool(values["bm25_enabled"])
+        if values.get("hyde_enabled") is not None:
+            profile.rag.hyde_enabled = bool(values["hyde_enabled"])
+        if values.get("reranker_enabled") is not None:
+            profile.reranker.enabled = bool(values["reranker_enabled"])
+        if values.get("temperature") is not None:
+            profile.rag.temperature = float(values["temperature"])
+        if values.get("max_tokens") is not None:
+            profile.rag.max_tokens = int(values["max_tokens"])
+        if values.get("max_steps") is not None:
+            profile.agentic.max_steps = int(values["max_steps"])
+        if values.get("max_chars_per_page") is not None:
+            profile.agentic.max_chars_per_page = int(values["max_chars_per_page"])
+
+        saved_path = save_fn(profile)
+        return f"Saved defaults to `{saved_path}`."
+
+    return _save
+
+
 def run_chat(
     corpora: Sequence[CorpusInfo],
     profile: LauncherProfile,
@@ -202,7 +259,21 @@ def run_chat(
             ),
             embedding=EmbeddingConfig(type="local", model=emb_model),
             reranker=reranker_cfg,
-            agentic=AgenticConfig(),
+            k_standard=profile.rag.k_standard,
+            k_deep_dive=profile.rag.k_deep_dive,
+            top_n_after_rerank=profile.rag.top_n_after_rerank,
+            bm25_enabled=profile.rag.bm25_enabled,
+            title_boost_enabled=profile.rag.title_boost_enabled,
+            hyde_enabled=profile.rag.hyde_enabled,
+            temperature=profile.rag.temperature,
+            max_tokens=profile.rag.max_tokens,
+            expansion_char_budget=profile.rag.expansion_char_budget,
+            agentic=AgenticConfig(
+                max_steps=profile.agentic.max_steps,
+                max_chars_per_page=profile.agentic.max_chars_per_page,
+                section_top_n=profile.agentic.section_top_n,
+                section_char_budget=profile.agentic.section_char_budget,
+            ),
         )
         specs.append(CorpusSpec(name=info.name, chromadb_path=str(info.chromadb_path), config=cfg))
 
@@ -216,11 +287,13 @@ def run_chat(
     server_name = host or os.environ.get("GRADIO_SERVER_NAME") or (
         "0.0.0.0" if is_running_in_container() else "127.0.0.1"
     )
+    save_defaults_cb = make_save_defaults_callback(profile)
     WebUI(
         first_bot,
         agentic_chatbot=first_agentic,
         corpus_manager=mgr if len(specs) >= 2 else None,
         docs_dirs=docs_dirs,
+        on_save_defaults=save_defaults_cb,
     ).launch(port=port, server_name=server_name)
 
 

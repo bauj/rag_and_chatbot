@@ -156,3 +156,45 @@ def test_source_links_http_local_mounted_and_excerpt_fallback(tmp_path):
     )
     assert "[Equilibrium Calc](/local-docs/thermocalc/content/guide/eq.htm#sec1)" in md_mounted
     assert "<details>" not in md_mounted
+
+
+def test_web_ui_save_defaults_button_and_callback():
+    bot = _make_mock_bot("alpha", ["MOD_A"])
+    bot.config.temperature = 0.2
+    ag = _make_mock_agentic("alpha")
+    captured = {}
+
+    def on_save(payload: dict) -> str:
+        captured.update(payload)
+        return "Saved defaults."
+
+    ui = WebUI(bot, agentic_chatbot=ag, on_save_defaults=on_save)
+    # Build real Gradio Blocks interface to verify wiring without errors
+    demo = ui._build_gradio_interface()
+    assert demo is not None
+
+    status = ui._handle_save_defaults(
+        search_depth=50,
+        deep_dive=False,
+        bm25_enabled=True,
+        reranker_enabled=False,
+        top_n=10,
+        hyde_enabled=False,  # bot.hyde_llm is None -> sent as None
+        response_style="Balanced",
+        answer_length=3000,
+        max_chars_per_page=10000,
+        max_steps=12,
+    )
+    assert status == "Saved defaults."
+    assert captured == {
+        "search_depth": 50,
+        "deep_dive": False,
+        "top_n": 10,
+        "bm25_enabled": True,
+        "reranker_enabled": False,
+        "hyde_enabled": None,
+        "temperature": 0.2,
+        "max_tokens": 3000,
+        "max_chars_per_page": 10000,
+        "max_steps": 12,
+    }
