@@ -11,6 +11,7 @@ from typing import Callable, List, Optional, Tuple
 from download_models import PROFILES
 from .corpus import CorpusInfo, discover_and_inspect
 from .models import (
+    apply_hf_home,
     download_models_subprocess,
     ensure_models_available,
     is_model_cached,
@@ -656,11 +657,10 @@ def flow_models(
                     "New HF_HOME directory", str(hf_home), input_fn=input_fn, theme=ui
                 )
                 if raw_dir:
-                    new_dir = str(Path(raw_dir).expanduser().resolve())
-                    profile.hf_cache_dir = new_dir
-                    os.environ["HF_HOME"] = new_dir
+                    resolved_dir = apply_hf_home(Path(raw_dir))
+                    profile.hf_cache_dir = str(resolved_dir)
                     save_fn(profile)
-                    print_fn(ui.ok(f"Saved HF_HOME={new_dir}"))
+                    print_fn(ui.ok(f"Saved HF_HOME={resolved_dir}"))
             else:
                 print_fn(ui.warn("Invalid choice. Please enter 1-3 or b."))
         except FlowCancelled:
