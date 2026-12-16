@@ -24,8 +24,10 @@ from launcher.models import (
     resolve_hf_home,
 )
 from launcher.profile import (
+    AgenticSettings,
     LLMSettings,
     LauncherProfile,
+    RagSettings,
     default_profile_path,
     effective_llm,
     load_profile,
@@ -36,6 +38,7 @@ from launcher.runner import (
     build_chatbot_config_dict,
     build_extraction_config_dict,
     count_html_files,
+    make_save_defaults_callback,
     normalize_dataset_file,
     sanitize_project_name,
 )
@@ -328,11 +331,64 @@ def test_build_configs_and_count_html_files(tmp_path):
     assert ext_cfg["modules"]["My_Docs"]["url_for_sources_citation"] == "https://docs.example.com"
 
     info = CorpusInfo("My Docs", tmp_path / "chromadb", "my_col", "all-MiniLM-L6-v2", 10)
-    bot_cfg = build_chatbot_config_dict(info, LauncherProfile())
+    prof = LauncherProfile(
+        rag=RagSettings(k_standard=30, top_n_after_rerank=10, hyde_enabled=True, temperature=0.2, max_tokens=3000),
+        agentic=AgenticSettings(max_steps=12, max_chars_per_page=6000),
+    )
+    bot_cfg = build_chatbot_config_dict(info, prof)
     assert bot_cfg["project_name"] == "My_Docs"
     assert bot_cfg["collection_name"] == "my_col"
-    assert bot_cfg["agentic"] == {}
+    assert bot_cfg["k_standard"] == 30
+    assert bot_cfg["top_n_after_rerank"] == 10
+    assert bot_cfg["hyde_enabled"] is True
+    assert bot_cfg["temperature"] == 0.2
+    assert bot_cfg["max_tokens"] == 3000
+    assert bot_cfg["agentic"]["max_steps"] == 12
+    assert bot_cfg["agentic"]["max_chars_per_page"] == 6000
     assert bot_cfg["embedding"]["model"] == "all-MiniLM-L6-v2"
+
+
+def test_profile_rag_agentic_roundtrip_and_save_defaults_callback(tmp_path):
+    p = tmp_path / "profile.json"
+    # Backwards-compat: old profile.json without rag/agentic keys loads cleanly with defaults
+    p.write_text(json.dumps({"llm": {"model": "old-model"}}), encoding="utf-8")
+    loaded_old = load_profile(p)
+    assert loaded_old.rag.k_standard == 40
+    assert loaded_old.rag.bm25_enabled is True
+    assert loaded_old.rag.hyde_enabled is False
+    assert loaded_old.agentic.max_steps == 20
+
+    cb = make_save_defaults_callback(loaded_old, save_fn=lambda prof: save_profile(prof, p))
+    msg = cb({
+        "search_depth": 50,
+        "deep_dive": False,
+        "top_n": 12,
+        "bm25_enabled": False,
+        "reranker_enabled": True,
+        "hyde_enabled": None,  # disabled at startup -> must not overwrite
+        "temperature": 0.2,
+        "max_tokens": 3500,
+        "max_steps": 14,
+        "max_chars_per_page": 10000,
+    })
+    assert str(p) in msg
+
+    reloaded = load_profile(p)
+    assert reloaded.rag.k_standard == 50
+    assert reloaded.rag.k_deep_dive == 60  # untouched because deep_dive=False
+    assert reloaded.rag.top_n_after_rerank == 12
+    assert reloaded.rag.bm25_enabled is False
+    assert reloaded.reranker.enabled is True
+    assert reloaded.rag.temperature == 0.2
+    assert reloaded.rag.max_tokens == 3500
+    assert reloaded.agentic.max_steps == 14
+    assert reloaded.agentic.max_chars_per_page == 10000
+
+    # Deep Dive search_depth updates k_deep_dive without touching k_standard
+    cb({"search_depth": 75, "deep_dive": True})
+    reloaded2 = load_profile(p)
+    assert reloaded2.rag.k_standard == 50
+    assert reloaded2.rag.k_deep_dive == 75
 
 
 # ---------------------------------------------------------------------------
@@ -355,6 +411,7 @@ def test_cli_quit_and_settings_flow(tmp_path, monkeypatch):
         "all-MiniLM-L6-v2",   # default_embedding_model
         "auto",               # hf_cache_dir
         "none",               # default_dbs_dir
+        "n",                  # advanced RAG/Agentic defaults
     ])
     flow_settings(
         prof,
@@ -369,6 +426,46 @@ def test_cli_quit_and_settings_flow(tmp_path, monkeypatch):
     assert reloaded.llm.api_key == "sk-new-9999"
     assert reloaded.reranker.enabled is False
     assert reloaded.default_embedding_model == "all-MiniLM-L6-v2"
+
+    # Also test enabling the advanced RAG / Agentic sub-prompts
+    adv_inputs = iter([
+        "",       # keep base_url
+        "",       # keep model
+        "",       # keep ssl_cert_file
+        "n",      # keep reranker disabled
+        "",       # keep default_embedding_model
+        "",       # keep hf_cache_dir
+        "",       # keep default_dbs_dir
+        "y",      # configure advanced RAG / Agentic defaults
+        "55",     # k_standard
+        "70",     # k_deep_dive
+        "12",     # top_n_after_rerank
+        "y",      # bm25_enabled
+        "n",      # title_boost_enabled
+        "y",      # hyde_enabled
+        "0.2",    # temperature
+        "3000",   # max_tokens
+        "15",     # agentic max_steps
+        "12000",  # agentic max_chars_per_page
+    ])
+    flow_settings(
+        reloaded,
+        input_fn=lambda _: next(adv_inputs),
+        secret_fn=lambda _: "",
+        print_fn=lambda _: None,
+        save_fn=lambda p: save_profile(p, prof_path),
+    )
+    reloaded_adv = load_profile(prof_path)
+    assert reloaded_adv.rag.k_standard == 55
+    assert reloaded_adv.rag.k_deep_dive == 70
+    assert reloaded_adv.rag.top_n_after_rerank == 12
+    assert reloaded_adv.rag.bm25_enabled is True
+    assert reloaded_adv.rag.title_boost_enabled is False
+    assert reloaded_adv.rag.hyde_enabled is True
+    assert reloaded_adv.rag.temperature == 0.2
+    assert reloaded_adv.rag.max_tokens == 3000
+    assert reloaded_adv.agentic.max_steps == 15
+    assert reloaded_adv.agentic.max_chars_per_page == 12000
 
 
 def test_inspect_chromadb_then_langchain_chroma_no_settings_collision(tmp_path, monkeypatch):

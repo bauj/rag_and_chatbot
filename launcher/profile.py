@@ -28,12 +28,35 @@ class RerankerSettings:
 
 
 @dataclass
+class RagSettings:
+    k_standard: int = 40
+    k_deep_dive: int = 60
+    top_n_after_rerank: int = 15
+    bm25_enabled: bool = True
+    title_boost_enabled: bool = True
+    hyde_enabled: bool = False
+    temperature: float = 0.0
+    max_tokens: int = 2000
+    expansion_char_budget: int = 60000
+
+
+@dataclass
+class AgenticSettings:
+    max_steps: int = 20
+    max_chars_per_page: int = 8000
+    section_top_n: int = 5
+    section_char_budget: int = 15000
+
+
+@dataclass
 class LauncherProfile:
     llm: LLMSettings = field(default_factory=LLMSettings)
     judge_llm: Optional[LLMSettings] = None
     hf_cache_dir: Optional[str] = None
     default_embedding_model: str = DEFAULT_EMBEDDING_MODEL
     reranker: RerankerSettings = field(default_factory=RerankerSettings)
+    rag: RagSettings = field(default_factory=RagSettings)
+    agentic: AgenticSettings = field(default_factory=AgenticSettings)
     default_dbs_dir: Optional[str] = None
     docs_dirs: Dict[str, str] = field(default_factory=dict)
 
@@ -67,6 +90,27 @@ class LauncherProfile:
             model=rer_data.get("model", DEFAULT_RERANKER_MODEL),
         )
 
+        rag_data = data.get("rag") or {}
+        rag = RagSettings(
+            k_standard=int(rag_data.get("k_standard", 40)),
+            k_deep_dive=int(rag_data.get("k_deep_dive", 60)),
+            top_n_after_rerank=int(rag_data.get("top_n_after_rerank", 15)),
+            bm25_enabled=bool(rag_data.get("bm25_enabled", True)),
+            title_boost_enabled=bool(rag_data.get("title_boost_enabled", True)),
+            hyde_enabled=bool(rag_data.get("hyde_enabled", False)),
+            temperature=float(rag_data.get("temperature", 0.0)),
+            max_tokens=int(rag_data.get("max_tokens", 2000)),
+            expansion_char_budget=int(rag_data.get("expansion_char_budget", 60000)),
+        )
+
+        ag_data = data.get("agentic") or {}
+        agentic = AgenticSettings(
+            max_steps=int(ag_data.get("max_steps", 20)),
+            max_chars_per_page=int(ag_data.get("max_chars_per_page", 8000)),
+            section_top_n=int(ag_data.get("section_top_n", 5)),
+            section_char_budget=int(ag_data.get("section_char_budget", 15000)),
+        )
+
         raw_docs_dirs = data.get("docs_dirs")
         docs_dirs = (
             {str(k): str(v) for k, v in raw_docs_dirs.items() if v}
@@ -80,6 +124,8 @@ class LauncherProfile:
             hf_cache_dir=data.get("hf_cache_dir"),
             default_embedding_model=data.get("default_embedding_model", DEFAULT_EMBEDDING_MODEL),
             reranker=reranker,
+            rag=rag,
+            agentic=agentic,
             default_dbs_dir=data.get("default_dbs_dir"),
             docs_dirs=docs_dirs,
         )

@@ -690,6 +690,20 @@ def flow_settings(
     print_fn(f"  {ui.dim('Default embedder    :')} {profile.default_embedding_model}")
     print_fn(f"  {ui.dim('HF cache dir        :')} {profile.hf_cache_dir or '(auto)'}")
     print_fn(f"  {ui.dim('Default ChromaDB dir:')} {profile.default_dbs_dir or '(none)'}")
+    print_fn(
+        f"  {ui.dim('RAG defaults        :')} "
+        f"k={profile.rag.k_standard}/{profile.rag.k_deep_dive}, "
+        f"top_n={profile.rag.top_n_after_rerank}, "
+        f"bm25={'on' if profile.rag.bm25_enabled else 'off'}, "
+        f"title_boost={'on' if profile.rag.title_boost_enabled else 'off'}, "
+        f"hyde={'on' if profile.rag.hyde_enabled else 'off'}, "
+        f"temp={profile.rag.temperature}, max_tokens={profile.rag.max_tokens}"
+    )
+    print_fn(
+        f"  {ui.dim('Agentic defaults    :')} "
+        f"max_steps={profile.agentic.max_steps}, "
+        f"max_chars_per_page={profile.agentic.max_chars_per_page}"
+    )
     print_fn("")
 
     # Stage all edits in local variables so cancelling mid-flow leaves profile untouched.
@@ -745,6 +759,77 @@ def flow_settings(
     )
     new_dbs_dir = None if dbs_dir.lower() in ("", "none") else str(Path(dbs_dir).expanduser().resolve())
 
+    # Optional advanced RAG / Agentic defaults (staged atomically alongside basic settings)
+    new_k_standard = profile.rag.k_standard
+    new_k_deep_dive = profile.rag.k_deep_dive
+    new_top_n = profile.rag.top_n_after_rerank
+    new_bm25 = profile.rag.bm25_enabled
+    new_title_boost = profile.rag.title_boost_enabled
+    new_hyde = profile.rag.hyde_enabled
+    new_temp = profile.rag.temperature
+    new_max_tokens = profile.rag.max_tokens
+    new_max_steps = profile.agentic.max_steps
+    new_max_chars = profile.agentic.max_chars_per_page
+
+    adv = _prompt_with_default(
+        "Configure advanced RAG / Agentic defaults? (y/N)",
+        "n",
+        input_fn=input_fn,
+        theme=ui,
+    ).lower()
+    if adv in ("y", "yes"):
+        def _parse_int(raw: str, fallback: int, minimum: int = 1) -> int:
+            try:
+                val = int(raw)
+                return val if val >= minimum else fallback
+            except ValueError:
+                return fallback
+
+        def _parse_float(raw: str, fallback: float, minimum: float = 0.0) -> float:
+            try:
+                val = float(raw)
+                return val if val >= minimum else fallback
+            except ValueError:
+                return fallback
+
+        new_k_standard = _parse_int(
+            _prompt_with_default("RAG search depth (k_standard)", str(new_k_standard), input_fn=input_fn, theme=ui),
+            new_k_standard,
+        )
+        new_k_deep_dive = _parse_int(
+            _prompt_with_default("RAG Deep Dive depth (k_deep_dive)", str(new_k_deep_dive), input_fn=input_fn, theme=ui),
+            new_k_deep_dive,
+        )
+        new_top_n = _parse_int(
+            _prompt_with_default("Top-N after rerank", str(new_top_n), input_fn=input_fn, theme=ui),
+            new_top_n,
+        )
+        new_bm25 = _prompt_with_default(
+            "Enable BM25 hybrid retrieval? (y/n)", "y" if new_bm25 else "n", input_fn=input_fn, theme=ui
+        ).lower() in ("y", "yes", "true", "1")
+        new_title_boost = _prompt_with_default(
+            "Enable title/identifier boost? (y/n)", "y" if new_title_boost else "n", input_fn=input_fn, theme=ui
+        ).lower() in ("y", "yes", "true", "1")
+        new_hyde = _prompt_with_default(
+            "Enable HyDE? (y/n)", "y" if new_hyde else "n", input_fn=input_fn, theme=ui
+        ).lower() in ("y", "yes", "true", "1")
+        new_temp = _parse_float(
+            _prompt_with_default("LLM temperature", str(new_temp), input_fn=input_fn, theme=ui),
+            new_temp,
+        )
+        new_max_tokens = _parse_int(
+            _prompt_with_default("Max answer length (tokens)", str(new_max_tokens), input_fn=input_fn, theme=ui),
+            new_max_tokens,
+        )
+        new_max_steps = _parse_int(
+            _prompt_with_default("Agentic max steps", str(new_max_steps), input_fn=input_fn, theme=ui),
+            new_max_steps,
+        )
+        new_max_chars = _parse_int(
+            _prompt_with_default("Agentic max chars per page", str(new_max_chars), input_fn=input_fn, theme=ui),
+            new_max_chars,
+        )
+
     profile.llm.base_url = new_base_url
     profile.llm.model = new_model
     profile.llm.api_key = new_api_key
@@ -755,6 +840,16 @@ def flow_settings(
     profile.default_embedding_model = new_default_emb
     profile.hf_cache_dir = new_hf_dir
     profile.default_dbs_dir = new_dbs_dir
+    profile.rag.k_standard = new_k_standard
+    profile.rag.k_deep_dive = new_k_deep_dive
+    profile.rag.top_n_after_rerank = new_top_n
+    profile.rag.bm25_enabled = new_bm25
+    profile.rag.title_boost_enabled = new_title_boost
+    profile.rag.hyde_enabled = new_hyde
+    profile.rag.temperature = new_temp
+    profile.rag.max_tokens = new_max_tokens
+    profile.agentic.max_steps = new_max_steps
+    profile.agentic.max_chars_per_page = new_max_chars
 
     saved_path = save_fn(profile)
     print_fn(ui.ok(f"Settings saved to {saved_path}"))
