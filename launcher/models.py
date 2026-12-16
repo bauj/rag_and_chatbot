@@ -11,7 +11,7 @@ import subprocess
 import sys
 from typing import Callable, List, Optional, Sequence, Tuple
 
-from download_models import normalize_repo_id
+from download_models import _IGNORE_PATTERNS, normalize_repo_id
 from .profile import LauncherProfile, is_running_in_container, save_profile
 from .ui import BACK_TOKENS, MENU_BACK_TOKENS, Theme
 
@@ -74,14 +74,14 @@ def resolve_hf_home(
     4. `/data/hf_cache` (inside container) or `~/.cache/huggingface` (native Linux)
     """
     if session_hf_home:
-        return Path(session_hf_home).expanduser().resolve()
+        return normalize_hf_home_dir(Path(session_hf_home))
 
     env_hf_home = os.environ.get("HF_HOME")
     if env_hf_home:
-        return Path(env_hf_home).expanduser().resolve()
+        return normalize_hf_home_dir(Path(env_hf_home))
 
     if profile.hf_cache_dir:
-        return Path(profile.hf_cache_dir).expanduser().resolve()
+        return normalize_hf_home_dir(Path(profile.hf_cache_dir))
 
     if is_running_in_container():
         return Path("/data/hf_cache")
@@ -94,7 +94,7 @@ def is_model_cached(model_id: str, hf_home: Path) -> bool:
     from huggingface_hub import snapshot_download
 
     repo_id = normalize_repo_id(model_id)
-    hub_dir = Path(hf_home) / "hub"
+    hub_dir = normalize_hf_home_dir(hf_home) / "hub"
     if not hub_dir.is_dir():
         return False
     try:
@@ -102,6 +102,7 @@ def is_model_cached(model_id: str, hf_home: Path) -> bool:
             repo_id=repo_id,
             local_files_only=True,
             cache_dir=str(hub_dir),
+            ignore_patterns=_IGNORE_PATTERNS,
         )
         return True
     except Exception:
@@ -136,7 +137,11 @@ def build_hf_download_env(
     `SSL_CERT_FILE` / `REQUESTS_CA_BUNDLE`.
     """
     env = dict(base_env if base_env is not None else os.environ)
-    env["HF_HOME"] = str(hf_home)
+    resolved = normalize_hf_home_dir(hf_home)
+    hub_dir = resolved / "hub"
+    env["HF_HOME"] = str(resolved)
+    env["HF_HUB_CACHE"] = str(hub_dir)
+    env["HUGGINGFACE_HUB_CACHE"] = str(hub_dir)
     for offline_var in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "HF_DATASETS_OFFLINE"):
         env.pop(offline_var, None)
 

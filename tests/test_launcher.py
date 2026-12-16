@@ -20,6 +20,7 @@ from launcher.corpus import (
 from launcher.models import (
     build_hf_download_env,
     ensure_models_available,
+    is_model_cached,
     resolve_hf_home,
 )
 from launcher.profile import (
@@ -181,16 +182,66 @@ def test_build_hf_download_env_never_passes_llm_ssl_cert_or_offline(tmp_path):
         "HF_HUB_OFFLINE": "1",
         "TRANSFORMERS_OFFLINE": "1",
         "HF_DATASETS_OFFLINE": "1",
+        "HF_HUB_CACHE": str(tmp_path / "stale_other" / "hub"),
+        "HUGGINGFACE_HUB_CACHE": str(tmp_path / "stale_other" / "hub"),
         "SSL_CERT_FILE": cert,
         "REQUESTS_CA_BUNDLE": cert,
     }
     env = build_hf_download_env(tmp_path / "hf", llm_ssl_cert_file=cert, base_env=base_env)
-    assert env["HF_HOME"] == str(tmp_path / "hf")
+    expected_hf = (tmp_path / "hf").resolve()
+    assert env["HF_HOME"] == str(expected_hf)
+    assert env["HF_HUB_CACHE"] == str(expected_hf / "hub")
+    assert env["HUGGINGFACE_HUB_CACHE"] == str(expected_hf / "hub")
     assert "HF_HUB_OFFLINE" not in env
     assert "TRANSFORMERS_OFFLINE" not in env
     assert "HF_DATASETS_OFFLINE" not in env
     assert "SSL_CERT_FILE" not in env
     assert "REQUESTS_CA_BUNDLE" not in env
+
+
+def test_is_model_cached_respects_download_ignore_patterns(tmp_path):
+    """Regression: download_models.py skips ONNX/OpenVINO/TF/Flax/Rust files via
+    _IGNORE_PATTERNS. huggingface_hub >= 1.24 caches the full repo tree and raises
+    IncompleteSnapshotError unless is_model_cached passes the same ignore_patterns."""
+    from huggingface_hub._snapshot_download import TreeCacheEntry, write_tree_cache
+
+    hf_home = tmp_path / "hf"
+    repo_dir = hf_home / "hub" / "models--org--demo"
+    commit = "a" * 40
+    snap = repo_dir / "snapshots" / commit
+    snap.mkdir(parents=True)
+    (snap / "config.json").write_text("{}")
+    (snap / "model.safetensors").write_text("weights")
+    refs = repo_dir / "refs"
+    refs.mkdir(parents=True)
+    (refs / "main").write_text(commit)
+
+    write_tree_cache(
+        str(repo_dir),
+        commit,
+        {
+            "config.json": TreeCacheEntry(size=2, blob_id="b1"),
+            "model.safetensors": TreeCacheEntry(size=7, blob_id="b2"),
+            "onnx/model.onnx": TreeCacheEntry(size=100, blob_id="b3"),
+            "openvino/openvino_model.xml": TreeCacheEntry(size=100, blob_id="b4"),
+            "tf_model.h5": TreeCacheEntry(size=100, blob_id="b5"),
+            "flax_model.msgpack": TreeCacheEntry(size=100, blob_id="b6"),
+            "rust_model.ot": TreeCacheEntry(size=100, blob_id="b7"),
+        },
+    )
+
+    assert is_model_cached("org/demo", hf_home) is True
+
+    # Removing an actually required PyTorch file must still report missing.
+    (snap / "model.safetensors").unlink()
+    assert is_model_cached("org/demo", hf_home) is False
+
+
+def test_resolve_hf_home_normalizes_hub_subdir(tmp_path, monkeypatch):
+    hf_home = tmp_path / "my_hf"
+    (hf_home / "hub" / "models--org--demo").mkdir(parents=True)
+    monkeypatch.setenv("HF_HOME", str(hf_home / "hub"))
+    assert resolve_hf_home(LauncherProfile()) == hf_home.resolve()
 
 
 def test_ensure_models_available_switch_hf_home_and_cancel(tmp_path, monkeypatch):
